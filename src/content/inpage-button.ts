@@ -1,5 +1,5 @@
 import { SavedCapsule } from '../types';
-import { insertTextIntoChatGPT } from './inserter';
+import { findVisibleAttachButton, insertTextIntoChatGPT, isElementVisible } from './inserter';
 
 /**
  * Context Bridge Prompt Bar Button
@@ -226,45 +226,26 @@ export function initPromptBarButton() {
     });
   }
 
-  function findAttachButton(): HTMLElement | null {
-    // 1. Direct standard attach aria-label
-    const byAria = document.querySelector<HTMLElement>(
-      'button[aria-label*="Attach"], button[aria-label*="attach"], button[data-testid*="attach"]'
-    );
-    if (byAria) return byAria;
-
-    // 2. Buttons in main with plus icon or text
-    const mainButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('main button, form button'));
-    for (const b of mainButtons) {
-      if (b.id?.startsWith('cb-')) continue;
-      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      if (aria.includes('attach') || aria.includes('add') || b.textContent?.trim() === '+') {
-        return b;
-      }
-    }
-
-    // 3. Fallback: First button in prompt area / composer
-    const composer = document.querySelector(
-      'main [class*="composer"], main [class*="prompt"], form, main div[class*="rounded-[28px]"], main div[class*="rounded-full"]'
-    );
-    if (composer) {
-      const firstBtn = composer.querySelector<HTMLElement>('button');
-      if (firstBtn && !firstBtn.id?.startsWith('cb-')) return firstBtn;
-    }
-
-    return null;
-  }
-
   function injectButton() {
-    // Check if already injected
-    if (document.getElementById('context-bridge-prompt-btn-wrapper')) {
-      return;
-    }
-
-    // Locate the "+" attach button
-    const attachBtn = findAttachButton();
+    // Locate the currently VISIBLE "+" attach button in the active view
+    const attachBtn = findVisibleAttachButton(document);
     if (!attachBtn || !attachBtn.parentElement) {
       return;
+    }
+
+    const existingWrapper = document.getElementById('context-bridge-prompt-btn-wrapper');
+    // If an existing wrapper is already in the visible attach button's parent and is visible, we're done
+    if (
+      existingWrapper &&
+      existingWrapper.parentElement === attachBtn.parentElement &&
+      isElementVisible(existingWrapper)
+    ) {
+      return;
+    }
+
+    // If an old wrapper exists in an old hidden conversation container from previous route, remove it
+    if (existingWrapper) {
+      existingWrapper.remove();
     }
 
     const wrapper = document.createElement('div');
@@ -372,22 +353,18 @@ export function initPromptBarButton() {
 
   // Watch for page navigation (DOM changes across Next.js routing)
   const observer = new MutationObserver(() => {
-    if (!document.getElementById('context-bridge-prompt-btn-wrapper')) {
-      injectButton();
-    }
+    injectButton();
   });
 
   observer.observe(document.body, { childList: true, subtree: true });
 
-  // Continuous heartbeat to ensure button is re-injected when navigating to new chat
+  // Continuous 300ms heartbeat to ensure button moves to new chat promptly across any client-side SPA route transition
   setInterval(() => {
-    if (!document.getElementById('context-bridge-prompt-btn-wrapper')) {
-      injectButton();
-    }
-  }, 500);
+    injectButton();
+  }, 300);
 
   // Navigation events
-  window.addEventListener('popstate', () => setTimeout(injectButton, 100));
+  window.addEventListener('popstate', () => setTimeout(injectButton, 50));
 
   // Storage change listener
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {

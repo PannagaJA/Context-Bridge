@@ -8,7 +8,7 @@ import {
 } from '../types';
 import { cleanMarkdown, domToMarkdown, extractCodeBlocks } from './dom-parser';
 import { initPromptBarButton } from './inpage-button';
-import { insertTextIntoChatGPT } from './inserter';
+import { insertTextIntoChatGPT, isElementVisible } from './inserter';
 
 /**
  * Validates that current page is a valid ChatGPT conversation
@@ -125,9 +125,13 @@ function findVisibleMessageElements(): HTMLElement[] {
   }
 
   // Filter out:
+  // - Hidden / inactive previous chats in DOM cache
   // - Context Bridge injected elements (popover, prompt buttons, badges)
   // - Prompt input textarea, form, sidebar, footer, nav
   const filtered = candidates.filter((el) => {
+    if (!isElementVisible(el)) {
+      return false;
+    }
     if (
       el.closest('#context-bridge-prompt-btn-wrapper') ||
       el.closest('[id^="context-bridge"]') ||

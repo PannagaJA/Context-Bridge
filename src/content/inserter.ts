@@ -1,39 +1,104 @@
 /**
  * Robust Insertion Engine for ChatGPT Prompt Inputs
  * Supports ProseMirror contenteditable div, React textarea, and Slate/Lexical editors.
+ * Guarantees insertion strictly into the VISIBLE active chat prompt container.
  */
 
+/**
+ * Checks if a DOM element is currently visible (not hidden by display:none, zero dimensions, or offscreen)
+ */
+export function isElementVisible(el: HTMLElement | null): boolean {
+  if (!el || !el.isConnected) return false;
+  const win = el.ownerDocument?.defaultView || window;
+  if (!win || !win.getComputedStyle) return true;
+
+  const style = win.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+
+  // JSDOM / Test environment doesn't compute layout
+  if (win.navigator?.userAgent?.includes('jsdom')) {
+    return true;
+  }
+
+  // In real browser:
+  if (el.offsetParent !== null) return true;
+  if (style.position === 'fixed') return true;
+
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return true;
+
+  return false;
+}
+
+export function findVisibleAttachButton(doc: Document = document): HTMLElement | null {
+  const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>('button'));
+  const visibleButtons = buttons.filter((b) => {
+    if (b.id?.startsWith('cb-')) return false;
+    return isElementVisible(b);
+  });
+
+  // 1. Visible button with attach aria-label or testid
+  const byAria = visibleButtons.find((b) => {
+    const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+    const testId = (b.getAttribute('data-testid') || '').toLowerCase();
+    return aria.includes('attach') || aria.includes('upload') || testId.includes('attach');
+  });
+  if (byAria) return byAria;
+
+  // 2. Visible button with plus text or SVG in main/composer
+  for (const b of visibleButtons) {
+    if (!b.closest('main, [class*="composer"], form')) continue;
+    const text = b.textContent?.trim();
+    if (text === '+') return b;
+    const svg = b.querySelector('svg');
+    if (svg && (b.className.includes('rounded') || b.parentElement?.querySelector('textarea, [contenteditable], p'))) {
+      return b;
+    }
+  }
+
+  // 3. Fallback: First visible button in prompt bar / composer
+  const promptBar = doc.querySelector<HTMLElement>(
+    'main [class*="composer"], main [class*="prompt"], form, main div[class*="rounded-[28px]"], main div[class*="rounded-full"]'
+  );
+  if (promptBar && isElementVisible(promptBar)) {
+    const btn = promptBar.querySelector<HTMLElement>('button');
+    if (btn && !btn.id?.startsWith('cb-') && isElementVisible(btn)) return btn;
+  }
+
+  return null;
+}
+
 export function findChatGPTInputElement(doc: Document = document): HTMLElement | null {
-  // 1. Specific standard IDs
-  const byId = doc.querySelector<HTMLElement>('#prompt-textarea');
-  if (byId) return byId;
+  // Query all candidate prompt elements across the page
+  const candidates = Array.from(
+    doc.querySelectorAll<HTMLElement>(
+      '#prompt-textarea, [contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder'
+    )
+  );
 
-  // 2. Any contenteditable element inside main or form or anywhere
-  const editables = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable]'));
-  if (editables.length > 0) {
-    const inForm = editables.find((el) => el.closest('form') || el.closest('main'));
-    if (inForm) return inForm;
-    return editables[0];
+  // Filter strictly for VISIBLE elements (eliminates cached/hidden previous chat inputs)
+  const visibleCandidates = candidates.filter((el) => {
+    if (el.closest('#context-bridge-prompt-popover') || el.closest('[id^="cb-"]')) return false;
+    return isElementVisible(el);
+  });
+
+  if (visibleCandidates.length > 0) {
+    // Prefer visible element inside main or active prompt bar
+    const inMain = visibleCandidates.find((el) => el.closest('main'));
+    if (inMain) return inMain;
+    return visibleCandidates[0];
   }
 
-  // 3. Textarea elements
-  const textareas = Array.from(doc.querySelectorAll<HTMLTextAreaElement>('textarea'));
-  if (textareas.length > 0) {
-    const inForm = textareas.find((el) => el.closest('form') || el.closest('main'));
-    if (inForm) return inForm;
-    return textareas[0];
-  }
-
-  // 4. Role textbox
-  const byRole = doc.querySelector<HTMLElement>('[role="textbox"]');
-  if (byRole) return byRole;
-
-  // 5. Look for the prompt form or container
-  const form = doc.querySelector<HTMLElement>('form');
-  if (form) {
-    const p = form.querySelector<HTMLElement>('p[data-placeholder], p.placeholder, div[tabindex]');
-    if (p) return p;
-    return form;
+  // Fallback: look near the currently visible attach button
+  const attachBtn = findVisibleAttachButton(doc);
+  if (attachBtn) {
+    const parent = attachBtn.parentElement?.parentElement || attachBtn.parentElement;
+    const near = parent?.querySelector<HTMLElement>(
+      '#prompt-textarea, [contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder, div[tabindex]'
+    );
+    if (near && isElementVisible(near)) return near;
   }
 
   return null;
@@ -41,10 +106,26 @@ export function findChatGPTInputElement(doc: Document = document): HTMLElement |
 
 export function insertTextIntoChatGPT(text: string): boolean {
   const doc = document;
-  const promptInput = findChatGPTInputElement(doc);
+  let promptInput = findChatGPTInputElement(doc);
+
+  // If promptInput was a placeholder or container, click and focus it first to awaken ProseMirror
+  if (promptInput) {
+    try {
+      promptInput.click();
+      promptInput.focus();
+    } catch {
+      // ignore
+    }
+  }
+
+  // Re-check for visible mounted input in case clicking it mounted #prompt-textarea
+  const mounted = findChatGPTInputElement(doc);
+  if (mounted) {
+    promptInput = mounted;
+  }
 
   if (!promptInput) {
-    console.warn('[Context Bridge] Could not find ChatGPT prompt input element.');
+    console.warn('[Context Bridge] Could not find visible ChatGPT prompt input element.');
     return false;
   }
 
@@ -63,12 +144,15 @@ export function insertTextIntoChatGPT(text: string): boolean {
   // Helper to enable ChatGPT send button
   const enableSendButton = () => {
     setTimeout(() => {
-      const sendButton = doc.querySelector<HTMLButtonElement>(
-        'button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label*="Send"]'
+      const allSendButtons = Array.from(
+        doc.querySelectorAll<HTMLButtonElement>(
+          'button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label*="Send"]'
+        )
       );
-      if (sendButton) {
-        sendButton.removeAttribute('disabled');
-        sendButton.classList.remove('opacity-50', 'cursor-not-allowed');
+      const visibleSend = allSendButtons.find(isElementVisible);
+      if (visibleSend) {
+        visibleSend.removeAttribute('disabled');
+        visibleSend.classList.remove('opacity-50', 'cursor-not-allowed');
       }
     }, 50);
   };
