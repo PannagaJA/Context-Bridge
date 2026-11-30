@@ -101,4 +101,20 @@ describe('ChatGPT DOM to Markdown Parser', () => {
     expect(md).toContain('1. Step One');
     expect(md).toContain('2. Step Two');
   });
+
+  it('extracts chat content images (uploaded and AI generated) while skipping avatar icons', () => {
+    const dom = new JSDOM(`
+      <div>
+        <p>Here is the generated design and the user screenshot:</p>
+        <img alt="User" src="https://chatgpt.com/avatar.png" class="avatar" />
+        <img alt="Screenshot of 3D Bridge wireframe" src="https://files.oaiusercontent.com/file-user-upload.png" />
+        <img alt="A photorealistic 3D bridge with neon lighting at sunset" src="https://files.oaiusercontent.com/file-generated.png" />
+      </div>
+    `);
+
+    const md = cleanMarkdown(domToMarkdown(dom.window.document.body));
+    expect(md).not.toContain('avatar.png');
+    expect(md).toContain('![Screenshot of 3D Bridge wireframe](https://files.oaiusercontent.com/file-user-upload.png)');
+    expect(md).toContain('![A photorealistic 3D bridge with neon lighting at sunset](https://files.oaiusercontent.com/file-generated.png)');
+  });
 });

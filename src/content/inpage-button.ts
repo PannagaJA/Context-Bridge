@@ -110,10 +110,19 @@ export function initPromptBarButton() {
     if (!btn || !popover) return;
 
     const rect = btn.getBoundingClientRect();
-    const bottomOffset = window.innerHeight - rect.top + 8;
-    const leftOffset = Math.max(12, rect.left - 10);
+    const leftOffset = Math.max(12, Math.min(window.innerWidth - 325, rect.left - 10));
 
-    popover.style.bottom = `${bottomOffset}px`;
+    // When composer is pinned at bottom (conversations): open upwards
+    // When composer is centered (New Chat): open downwards if space allows
+    if (rect.top > 320) {
+      const bottomOffset = window.innerHeight - rect.top + 8;
+      popover.style.bottom = `${bottomOffset}px`;
+      popover.style.top = 'auto';
+    } else {
+      popover.style.top = `${rect.bottom + 8}px`;
+      popover.style.bottom = 'auto';
+    }
+
     popover.style.left = `${leftOffset}px`;
   }
 
@@ -227,17 +236,12 @@ export function initPromptBarButton() {
   }
 
   function injectButton() {
-    // 1. Instantly purge any misplaced wrappers across the document (especially in header, nav, or aside)
-    const allWrappers = Array.from(document.querySelectorAll('#context-bridge-prompt-btn-wrapper'));
-    for (const w of allWrappers) {
-      if (w.closest('header, nav, aside')) {
-        w.remove();
-      }
-    }
-
-    // 2. Locate the currently VISIBLE "+" attach button strictly inside the active prompt container
+    // 1. Locate the currently VISIBLE "+" attach button strictly inside the active prompt container
     const attachBtn = findVisibleAttachButton(document);
     if (!attachBtn || !attachBtn.parentElement) {
+      // Purge any stale wrappers when prompt container is not ready
+      const staleWrappers = Array.from(document.querySelectorAll('#context-bridge-prompt-btn-wrapper'));
+      staleWrappers.forEach((w) => w.remove());
       return;
     }
 
@@ -246,15 +250,17 @@ export function initPromptBarButton() {
       return;
     }
 
-    // 3. If wrapper is already right next to attachBtn in the same parent and visible, we're done
+    // 2. Check if wrapper is ALREADY correctly mounted right next to THIS active attachBtn
     const existingInParent = attachBtn.parentElement.querySelector('#context-bridge-prompt-btn-wrapper');
     if (existingInParent && isElementVisible(existingInParent as HTMLElement)) {
-      // Remove any stray duplicate wrappers elsewhere
+      // Clean up any stray duplicate wrappers elsewhere in the document (e.g. from cached previous chats)
+      const allWrappers = Array.from(document.querySelectorAll('#context-bridge-prompt-btn-wrapper'));
       allWrappers.filter((w) => w !== existingInParent).forEach((w) => w.remove());
       return;
     }
 
-    // Otherwise, clean up all previous wrappers
+    // Otherwise, clean up all previous wrappers across the document
+    const allWrappers = Array.from(document.querySelectorAll('#context-bridge-prompt-btn-wrapper'));
     allWrappers.forEach((w) => w.remove());
 
     const wrapper = document.createElement('div');
@@ -373,8 +379,35 @@ export function initPromptBarButton() {
     injectButton();
   }, 300);
 
-  // Navigation events
-  window.addEventListener('popstate', () => setTimeout(injectButton, 50));
+  // Immediate navigation events (popstate + Next.js client-side pushState / replaceState)
+  window.addEventListener('popstate', () => {
+    setTimeout(injectButton, 40);
+    setTimeout(injectButton, 200);
+  });
+
+  try {
+    const originalPushState = history.pushState;
+    if (typeof originalPushState === 'function') {
+      history.pushState = function (...args) {
+        const res = originalPushState.apply(this, args);
+        setTimeout(injectButton, 40);
+        setTimeout(injectButton, 200);
+        return res;
+      };
+    }
+
+    const originalReplaceState = history.replaceState;
+    if (typeof originalReplaceState === 'function') {
+      history.replaceState = function (...args) {
+        const res = originalReplaceState.apply(this, args);
+        setTimeout(injectButton, 40);
+        setTimeout(injectButton, 200);
+        return res;
+      };
+    }
+  } catch {
+    // ignore
+  }
 
   // Storage change listener
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {

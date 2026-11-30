@@ -127,6 +127,27 @@ export function domToMarkdown(node: Node): string {
     return `*${Array.from(el.childNodes).map(domToMarkdown).join('')}*`;
   }
 
+  // Images (User uploads & DALL-E / AI generated images)
+  if (tag === 'img') {
+    const src = el.getAttribute('src') || '';
+    const alt = (el.getAttribute('alt') || 'Attached Image').trim();
+
+    // Skip avatar profile icons
+    const isAvatar =
+      alt.toLowerCase() === 'user' ||
+      alt.toLowerCase() === 'chatgpt' ||
+      el.classList.contains('avatar') ||
+      Boolean(el.closest('[class*="avatar"]')) ||
+      Boolean(el.closest('nav')) ||
+      (el.clientWidth > 0 && el.clientWidth <= 36 && el.clientHeight <= 36);
+
+    if (isAvatar || !src) {
+      return '';
+    }
+
+    return `\n\n![${alt}](${src})\n\n`;
+  }
+
   // Links
   if (tag === 'a') {
     const href = el.getAttribute('href') || '';
