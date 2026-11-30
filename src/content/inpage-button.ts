@@ -227,26 +227,35 @@ export function initPromptBarButton() {
   }
 
   function injectButton() {
-    // Locate the currently VISIBLE "+" attach button in the active view
+    // 1. Instantly purge any misplaced wrappers across the document (especially in header, nav, or aside)
+    const allWrappers = Array.from(document.querySelectorAll('#context-bridge-prompt-btn-wrapper'));
+    for (const w of allWrappers) {
+      if (w.closest('header, nav, aside')) {
+        w.remove();
+      }
+    }
+
+    // 2. Locate the currently VISIBLE "+" attach button strictly inside the active prompt container
     const attachBtn = findVisibleAttachButton(document);
     if (!attachBtn || !attachBtn.parentElement) {
       return;
     }
 
-    const existingWrapper = document.getElementById('context-bridge-prompt-btn-wrapper');
-    // If an existing wrapper is already in the visible attach button's parent and is visible, we're done
-    if (
-      existingWrapper &&
-      existingWrapper.parentElement === attachBtn.parentElement &&
-      isElementVisible(existingWrapper)
-    ) {
+    // Never inject if attachBtn is inside header, nav, or aside
+    if (attachBtn.closest('header, nav, aside')) {
       return;
     }
 
-    // If an old wrapper exists in an old hidden conversation container from previous route, remove it
-    if (existingWrapper) {
-      existingWrapper.remove();
+    // 3. If wrapper is already right next to attachBtn in the same parent and visible, we're done
+    const existingInParent = attachBtn.parentElement.querySelector('#context-bridge-prompt-btn-wrapper');
+    if (existingInParent && isElementVisible(existingInParent as HTMLElement)) {
+      // Remove any stray duplicate wrappers elsewhere
+      allWrappers.filter((w) => w !== existingInParent).forEach((w) => w.remove());
+      return;
     }
+
+    // Otherwise, clean up all previous wrappers
+    allWrappers.forEach((w) => w.remove());
 
     const wrapper = document.createElement('div');
     wrapper.id = 'context-bridge-prompt-btn-wrapper';
@@ -256,6 +265,7 @@ export function initPromptBarButton() {
     wrapper.style.marginLeft = '4px';
     wrapper.style.marginRight = '4px';
     wrapper.style.zIndex = '40';
+    wrapper.style.flexShrink = '0';
 
     wrapper.innerHTML = `
       <button id="cb-prompt-btn" type="button" title="Context Bridge - Recent Capsules" style="

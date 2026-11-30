@@ -28,77 +28,181 @@ export function isElementVisible(el: HTMLElement | null): boolean {
 
   const rect = el.getBoundingClientRect();
   if (rect.width > 0 && rect.height > 0) return true;
+  if (el.parentElement) {
+    const pRect = el.parentElement.getBoundingClientRect();
+    if (pRect.width > 0 && pRect.height > 0) return true;
+  }
 
   return false;
 }
 
-export function findVisibleAttachButton(doc: Document = document): HTMLElement | null {
-  const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>('button'));
-  const visibleButtons = buttons.filter((b) => {
-    if (b.id?.startsWith('cb-')) return false;
-    return isElementVisible(b);
-  });
-
-  // 1. Visible button with attach aria-label or testid
-  const byAria = visibleButtons.find((b) => {
-    const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-    const testId = (b.getAttribute('data-testid') || '').toLowerCase();
-    return aria.includes('attach') || aria.includes('upload') || testId.includes('attach');
-  });
-  if (byAria) return byAria;
-
-  // 2. Visible button with plus text or SVG in main/composer
-  for (const b of visibleButtons) {
-    if (!b.closest('main, [class*="composer"], form')) continue;
-    const text = b.textContent?.trim();
-    if (text === '+') return b;
-    const svg = b.querySelector('svg');
-    if (svg && (b.className.includes('rounded') || b.parentElement?.querySelector('textarea, [contenteditable], p'))) {
-      return b;
+/**
+ * Finds the active prompt box (composer pill) inside main, strictly excluding header/nav.
+ */
+export function findPromptBox(doc: Document = document): HTMLElement | null {
+  // 1. Locate by #prompt-textarea
+  const textarea = doc.querySelector<HTMLElement>('#prompt-textarea');
+  if (textarea && isElementVisible(textarea) && !textarea.closest('header, nav, aside')) {
+    const box = textarea.closest<HTMLElement>(
+      'form, [class*="rounded-[28px]"], [class*="rounded-3xl"], [class*="rounded-full"], div[class*="composer"], div[class*="prompt"]'
+    ) || textarea.parentElement?.parentElement || textarea.parentElement;
+    if (box && isElementVisible(box) && !box.closest('header, nav, aside')) {
+      return box;
     }
   }
 
-  // 3. Fallback: First visible button in prompt bar / composer
-  const promptBar = doc.querySelector<HTMLElement>(
-    'main [class*="composer"], main [class*="prompt"], form, main div[class*="rounded-[28px]"], main div[class*="rounded-full"]'
-  );
-  if (promptBar && isElementVisible(promptBar)) {
-    const btn = promptBar.querySelector<HTMLElement>('button');
-    if (btn && !btn.id?.startsWith('cb-') && isElementVisible(btn)) return btn;
+  // 2. Search main for visible contenteditables, textareas, or placeholder paragraphs
+  const main = doc.querySelector('main') || doc.body;
+  const editables = Array.from(
+    main.querySelectorAll<HTMLElement>(
+      '[contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder'
+    )
+  ).filter((el) => isElementVisible(el) && !el.closest('header, nav, aside, #context-bridge-prompt-popover'));
+
+  if (editables.length > 0) {
+    const inputEl = editables[0];
+    const box = inputEl.closest<HTMLElement>(
+      'form, [class*="rounded-[28px]"], [class*="rounded-3xl"], [class*="rounded-full"], div[class*="composer"], div[class*="prompt"]'
+    ) || inputEl.parentElement?.parentElement || inputEl.parentElement;
+    if (box && isElementVisible(box) && !box.closest('header, nav, aside')) {
+      return box;
+    }
+  }
+
+  // 3. Fallback: Search for the prompt pill container in main
+  const pills = Array.from(
+    main.querySelectorAll<HTMLElement>(
+      'form, div[class*="rounded-[28px]"], div[class*="rounded-3xl"], div[class*="rounded-full"], div[class*="composer"], div[class*="prompt"]'
+    )
+  ).filter((el) => {
+    if (!isElementVisible(el)) return false;
+    if (el.closest('header, nav, aside')) return false;
+    return el.querySelector('button') !== null;
+  });
+
+  if (pills.length > 0) {
+    return pills[pills.length - 1]; // Pick active composer pill
   }
 
   return null;
 }
 
+/**
+ * Finds the prompt text input element in the active view (chat or new chat).
+ */
 export function findChatGPTInputElement(doc: Document = document): HTMLElement | null {
-  // Query all candidate prompt elements across the page
+  // 1. Direct search for #prompt-textarea
+  const textareas = Array.from(doc.querySelectorAll<HTMLElement>('#prompt-textarea')).filter((el) => {
+    if (el.closest('header, nav, aside, #context-bridge-prompt-popover')) return false;
+    return isElementVisible(el);
+  });
+  if (textareas.length > 0) {
+    return textareas[textareas.length - 1]; // Pick latest/active
+  }
+
+  // 2. Check within findPromptBox
+  const promptBox = findPromptBox(doc);
+  if (promptBox) {
+    const input = promptBox.querySelector<HTMLElement>(
+      '#prompt-textarea, [contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder'
+    );
+    if (input && isElementVisible(input)) {
+      return input;
+    }
+  }
+
+  // 3. Fallback within main
+  const main = doc.querySelector('main') || doc.body;
   const candidates = Array.from(
-    doc.querySelectorAll<HTMLElement>(
+    main.querySelectorAll<HTMLElement>(
       '#prompt-textarea, [contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder'
     )
-  );
-
-  // Filter strictly for VISIBLE elements (eliminates cached/hidden previous chat inputs)
-  const visibleCandidates = candidates.filter((el) => {
-    if (el.closest('#context-bridge-prompt-popover') || el.closest('[id^="cb-"]')) return false;
+  ).filter((el) => {
+    if (el.closest('header, nav, aside, #context-bridge-prompt-popover, [id^="cb-"]')) return false;
     return isElementVisible(el);
   });
 
-  if (visibleCandidates.length > 0) {
-    // Prefer visible element inside main or active prompt bar
-    const inMain = visibleCandidates.find((el) => el.closest('main'));
-    if (inMain) return inMain;
-    return visibleCandidates[0];
+  if (candidates.length > 0) {
+    const best = candidates.find(
+      (c) =>
+        c.getAttribute('data-placeholder')?.toLowerCase().includes('ask') ||
+        c.getAttribute('placeholder')?.toLowerCase().includes('ask') ||
+        c.textContent?.toLowerCase().includes('ask chatgpt') ||
+        c.closest('form, [class*="composer"], [class*="prompt"]')
+    );
+    return best || candidates[candidates.length - 1];
   }
 
-  // Fallback: look near the currently visible attach button
-  const attachBtn = findVisibleAttachButton(doc);
-  if (attachBtn) {
-    const parent = attachBtn.parentElement?.parentElement || attachBtn.parentElement;
-    const near = parent?.querySelector<HTMLElement>(
-      '#prompt-textarea, [contenteditable], textarea, [role="textbox"], p[data-placeholder], p.placeholder, div[tabindex]'
-    );
-    if (near && isElementVisible(near)) return near;
+  return null;
+}
+
+/**
+ * Finds the "+" attach button STRICTLY inside the prompt box pill.
+ * NEVER returns buttons from header, navbar, or sidebar.
+ */
+export function findVisibleAttachButton(doc: Document = document): HTMLElement | null {
+  const inputEl = findChatGPTInputElement(doc);
+  if (!inputEl) {
+    return null;
+  }
+
+  // Method 1: Walk up ancestors from inputEl (stopping before main/body/header)
+  // Look for the ancestor container that contains buttons preceding inputEl
+  const followingFlag = doc.defaultView?.Node?.DOCUMENT_POSITION_FOLLOWING ?? 4;
+  let curr: HTMLElement | null = inputEl;
+  for (let depth = 0; depth < 8 && curr && curr !== doc.body && curr.tagName !== 'MAIN'; depth++) {
+    curr = curr.parentElement;
+    if (!curr || curr.closest('header, nav, aside')) break;
+
+    const buttons = Array.from(curr.querySelectorAll<HTMLButtonElement>('button')).filter((b) => {
+      if (b.id?.startsWith('cb-')) return false;
+      if (b.closest('header, nav, aside, #context-bridge-prompt-popover')) return false;
+      return isElementVisible(b);
+    });
+
+    if (buttons.length === 0) continue;
+
+    // Look for buttons that precede inputEl in DOM order (i.e. the "+" button on left)
+    const precedingButtons = buttons.filter((b) => {
+      const pos = b.compareDocumentPosition(inputEl);
+      return (pos & followingFlag) !== 0; // inputEl follows b -> b precedes inputEl
+    });
+
+    if (precedingButtons.length > 0) {
+      // The attach button is the preceding button closest to inputEl (last in preceding list)
+      return precedingButtons[precedingButtons.length - 1];
+    }
+  }
+
+  // Method 2: Search within promptBox if found
+  const promptBox = findPromptBox(doc);
+  if (promptBox) {
+    const buttons = Array.from(promptBox.querySelectorAll<HTMLButtonElement>('button')).filter((b) => {
+      if (b.id?.startsWith('cb-')) return false;
+      if (b.closest('header, nav, aside')) return false;
+      return isElementVisible(b);
+    });
+
+    if (buttons.length > 0) {
+      const attachCandidate = buttons.find((b) => {
+        const a = (b.getAttribute('aria-label') || '').toLowerCase();
+        const t = b.textContent?.trim();
+        return a.includes('attach') || a.includes('upload') || a.includes('add') || t === '+';
+      });
+      return attachCandidate || buttons[0];
+    }
+  }
+
+  // Method 3: Search within main for attach button, strictly excluding header/nav/aside
+  const main = doc.querySelector('main') || doc.body;
+  const candidates = Array.from(
+    main.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="Attach" i], button[aria-label*="Upload" i], button[aria-label*="Add" i], button[data-testid*="attach" i]'
+    )
+  ).filter((b) => !b.closest('header, nav, aside, #context-bridge-prompt-popover') && isElementVisible(b));
+
+  if (candidates.length > 0) {
+    return candidates[candidates.length - 1];
   }
 
   return null;
