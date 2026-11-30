@@ -150,25 +150,37 @@ export const App: React.FC = () => {
   };
 
   // Insert a capsule's context prompt directly into the current active ChatGPT tab
-  const handleInsertIntoCurrentTab = (promptText: string, title: string) => {
+  const handleInsertIntoCurrentTab = async (promptText: string, title: string) => {
     if (!activeTabInfo.id) {
       showToast('No active tab connected.');
       return;
     }
 
-    chrome.tabs.sendMessage(
-      activeTabInfo.id,
-      { type: 'INSERT_CAPSULE_TEXT', text: promptText },
-      () => {
-        if (chrome.runtime.lastError) {
-          // If content script was not ready, copy to clipboard as fallback
-          navigator.clipboard.writeText(promptText);
-          showToast(`Copied "${title}" to clipboard! (Please reload tab to enable direct insertion)`);
-        } else {
-          showToast(`✓ Inserted "${title}" directly into ChatGPT!`);
+    // Always copy to clipboard immediately so the user can also paste with ⌘V
+    try {
+      await navigator.clipboard.writeText(promptText);
+    } catch {
+      // ignore
+    }
+
+    // Ensure tab is active and focused
+    chrome.tabs.update(activeTabInfo.id, { active: true }, () => {
+      chrome.tabs.sendMessage(
+        activeTabInfo.id!,
+        { type: 'INSERT_CAPSULE_TEXT', text: promptText },
+        (response: { success?: boolean } | undefined) => {
+          if (chrome.runtime.lastError || !response || !response.success) {
+            showToast(`Copied "${title}" to clipboard! Press ⌘V / Ctrl+V in chatbox.`);
+          } else {
+            showToast(`✓ Inserted "${title}" into chatbox!`);
+            // Automatically close the popup after a brief moment so the user sees the chatbox
+            setTimeout(() => {
+              window.close();
+            }, 650);
+          }
         }
-      }
-    );
+      );
+    });
   };
 
   // Action 1: Extract and Auto-Generate Capsule
