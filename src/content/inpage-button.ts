@@ -4,8 +4,7 @@ import { insertTextIntoChatGPT } from './inserter';
 /**
  * Context Bridge Prompt Bar Button
  * Injects a sleek 🌉 button right next to ChatGPT's "+" attachment button in the prompt bar.
- * Clicking it opens a floating popover (mounted directly on document.body to avoid ChatGPT container clipping)
- * listing recent capsules with instant insertion and deletion actions.
+ * Persists reliably across client-side SPA navigation between chats and new chat screens.
  */
 export function initPromptBarButton() {
   if (!window.location.hostname.includes('chatgpt.com') && !window.location.hostname.includes('chat.openai.com')) {
@@ -227,30 +226,46 @@ export function initPromptBarButton() {
     });
   }
 
+  function findAttachButton(): HTMLElement | null {
+    // 1. Direct standard attach aria-label
+    const byAria = document.querySelector<HTMLElement>(
+      'button[aria-label*="Attach"], button[aria-label*="attach"], button[data-testid*="attach"]'
+    );
+    if (byAria) return byAria;
+
+    // 2. Buttons in main with plus icon or text
+    const mainButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('main button, form button'));
+    for (const b of mainButtons) {
+      if (b.id?.startsWith('cb-')) continue;
+      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+      if (aria.includes('attach') || aria.includes('add') || b.textContent?.trim() === '+') {
+        return b;
+      }
+    }
+
+    // 3. Fallback: First button in prompt area / composer
+    const composer = document.querySelector(
+      'main [class*="composer"], main [class*="prompt"], form, main div[class*="rounded-[28px]"], main div[class*="rounded-full"]'
+    );
+    if (composer) {
+      const firstBtn = composer.querySelector<HTMLElement>('button');
+      if (firstBtn && !firstBtn.id?.startsWith('cb-')) return firstBtn;
+    }
+
+    return null;
+  }
+
   function injectButton() {
     // Check if already injected
     if (document.getElementById('context-bridge-prompt-btn-wrapper')) {
       return;
     }
 
-    // Locate ChatGPT prompt input
-    const promptInput =
-      document.querySelector('#prompt-textarea') ||
-      document.querySelector('div[contenteditable="true"]') ||
-      document.querySelector('textarea');
-
-    if (!promptInput) {
+    // Locate the "+" attach button
+    const attachBtn = findAttachButton();
+    if (!attachBtn || !attachBtn.parentElement) {
       return;
     }
-
-    // Find the "+" attach button or prompt container
-    const form = promptInput.closest('form') || promptInput.parentElement;
-    if (!form) return;
-
-    // Look for attach button (+)
-    const attachBtn =
-      form.querySelector('button[aria-label*="Attach"], button[aria-label*="attach"], button[data-testid*="attach"]') ||
-      form.querySelector('button:first-of-type');
 
     const wrapper = document.createElement('div');
     wrapper.id = 'context-bridge-prompt-btn-wrapper';
@@ -300,11 +315,7 @@ export function initPromptBarButton() {
       </button>
     `;
 
-    if (attachBtn && attachBtn.parentElement) {
-      attachBtn.parentElement.insertBefore(wrapper, attachBtn.nextSibling);
-    } else {
-      form.insertBefore(wrapper, form.firstChild);
-    }
+    attachBtn.parentElement.insertBefore(wrapper, attachBtn.nextSibling);
 
     const btn = wrapper.querySelector('#cb-prompt-btn') as HTMLButtonElement;
 
@@ -359,7 +370,7 @@ export function initPromptBarButton() {
   loadRecentCapsules();
   injectButton();
 
-  // Watch for page navigation (e.g. ChatGPT client-side routing)
+  // Watch for page navigation (DOM changes across Next.js routing)
   const observer = new MutationObserver(() => {
     if (!document.getElementById('context-bridge-prompt-btn-wrapper')) {
       injectButton();
@@ -367,6 +378,16 @@ export function initPromptBarButton() {
   });
 
   observer.observe(document.body, { childList: true, subtree: true });
+
+  // Continuous heartbeat to ensure button is re-injected when navigating to new chat
+  setInterval(() => {
+    if (!document.getElementById('context-bridge-prompt-btn-wrapper')) {
+      injectButton();
+    }
+  }, 500);
+
+  // Navigation events
+  window.addEventListener('popstate', () => setTimeout(injectButton, 100));
 
   // Storage change listener
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
