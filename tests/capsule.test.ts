@@ -120,13 +120,18 @@ describe('Context Capsule Synthesizer & Generator', () => {
     expect(json.summary.objective).toBeTruthy();
   });
 
-  it('generates a concise continuation prompt for new chats', () => {
+  it('generates a concise continuation prompt for new chats with all 7 assistant instructions', () => {
     const summary = synthesizeCapsule(mockExtraction);
     const prompt = generateContinuationPrompt(mockExtraction, summary);
 
-    expect(prompt).toContain('resuming a project');
-    expect(prompt).toContain('Objective');
-    expect(prompt).toContain('Core Requirements');
+    expect(prompt).toContain('resuming work');
+    expect(prompt).toContain('1. Read CAPSULE.md first');
+    expect(prompt).toContain('2. Read FULL_TRANSCRIPT.md');
+    expect(prompt).toContain('3. Read capsule.json');
+    expect(prompt).toContain('4. Understand the original conversation objective');
+    expect(prompt).toContain('5. Identify the exact point where the previous conversation ended');
+    expect(prompt).toContain('6. Continue directly from the exact next step without repeating');
+    expect(prompt).toContain('7. Never invent missing information');
     expect(prompt).toContain('Exact Next Step');
   });
 

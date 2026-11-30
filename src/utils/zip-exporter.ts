@@ -53,6 +53,14 @@ export async function createChatCapsuleZip(result: ExtractionResult): Promise<Ex
 }
 
 /**
+ * Downloads a single text/json/markdown file client-side
+ */
+export function downloadSingleFile(content: string, filename: string, mimeType = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mimeType });
+  triggerDownload(blob, filename);
+}
+
+/**
  * Triggers a client-side file download
  */
 export function triggerDownload(blob: Blob, filename: string): void {

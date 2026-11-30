@@ -1,19 +1,38 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
-  ArrowRightCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   FileArchive,
+  FileCode,
+  FileText,
+  Info,
   Layers,
   MessageSquare,
+  Paperclip,
   RefreshCw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { CompletenessStatus, ContentResponse, ExtractionResult } from '../types';
-import { generateContinuationPrompt, synthesizeCapsule } from '../utils/capsule-generator';
-import { createChatCapsuleZip, triggerDownload } from '../utils/zip-exporter';
+import {
+  buildCapsuleJson,
+  buildCapsuleMarkdown,
+  buildFullTranscriptMarkdown,
+  generateContinuationPrompt,
+  synthesizeCapsule,
+} from '../utils/capsule-generator';
+import {
+  createChatCapsuleZip,
+  downloadSingleFile,
+  triggerDownload,
+} from '../utils/zip-exporter';
+
+type TransferTab = 'copy' | 'download' | 'newchat';
 
 export const App: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
@@ -28,6 +47,8 @@ export const App: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string>('Ready to extract active tab.');
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [activeTransferTab, setActiveTransferTab] = useState<TransferTab>('copy');
 
   // Check active tab on popup mount
   useEffect(() => {
@@ -36,7 +57,19 @@ export const App: React.FC = () => {
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3200);
+  };
+
+  const copyToClipboard = async (text: string, label: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      showToast(`${label} copied to clipboard!`);
+      setTimeout(() => setCopiedKey(null), 2500);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Copy failed: ${msg}`);
+    }
   };
 
   const checkActiveTab = async () => {
@@ -69,7 +102,6 @@ export const App: React.FC = () => {
         // Try pinging content script
         chrome.tabs.sendMessage(tab.id, { type: 'GET_CHAT_INFO' }, (response: ContentResponse) => {
           if (chrome.runtime.lastError) {
-            // Script might not be injected yet (e.g. if page loaded before extension installed)
             setStatusMessage('ChatGPT tab detected. Ready to extract.');
           } else if (response && response.type === 'CHAT_INFO') {
             setStatusMessage(
@@ -195,10 +227,10 @@ export const App: React.FC = () => {
       triggerDownload(blob, filename);
 
       const kb = (sizeBytes / 1024).toFixed(1);
-      const statusStr = `Downloaded: ${filename} (${kb} KB)`;
+      const statusStr = `Saved to Downloads: ${filename} (${kb} KB)`;
       setDownloadStatus(statusStr);
       setStatusMessage(statusStr);
-      showToast(`ChatCapsule.zip (${kb} KB) downloaded!`);
+      showToast(`Capsule saved to your Downloads folder!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setStatusMessage(`Failed to generate capsule: ${msg}`);
@@ -219,10 +251,11 @@ export const App: React.FC = () => {
       const summary = synthesizeCapsule(extractionResult);
       const prompt = generateContinuationPrompt(extractionResult, summary);
 
-      // Copy to clipboard
+      // Copy continuation prompt to clipboard
       await navigator.clipboard.writeText(prompt);
+      setCopiedKey('prompt');
 
-      showToast('Continuation prompt copied! Opening clean ChatGPT...');
+      showToast('Prompt copied! Opening clean ChatGPT...');
 
       // Open new tab
       if (typeof chrome !== 'undefined' && chrome.tabs) {
@@ -236,45 +269,94 @@ export const App: React.FC = () => {
     }
   };
 
+  // Helpers for Option A: Copy
+  const handleCopyCapsuleMarkdown = () => {
+    if (!extractionResult) return;
+    const summary = synthesizeCapsule(extractionResult);
+    const md = buildCapsuleMarkdown(extractionResult, summary);
+    copyToClipboard(md, 'CAPSULE.md', 'capsule-md');
+  };
+
+  const handleCopyPrompt = () => {
+    if (!extractionResult) return;
+    const summary = synthesizeCapsule(extractionResult);
+    const prompt = generateContinuationPrompt(extractionResult, summary);
+    copyToClipboard(prompt, 'Continuation Prompt', 'prompt');
+  };
+
+  const handleCopyFullTranscript = () => {
+    if (!extractionResult) return;
+    const transcript = buildFullTranscriptMarkdown(extractionResult);
+    copyToClipboard(transcript, 'FULL_TRANSCRIPT.md', 'full-transcript');
+  };
+
+  // Helpers for Option B: Individual file downloads
+  const handleDownloadSingleFile = (fileType: 'capsule' | 'transcript' | 'json') => {
+    if (!extractionResult) return;
+    const safeTitle = extractionResult.conversationTitle.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 30);
+    const summary = synthesizeCapsule(extractionResult);
+
+    if (fileType === 'capsule') {
+      const content = buildCapsuleMarkdown(extractionResult, summary);
+      downloadSingleFile(content, `${safeTitle}_CAPSULE.md`, 'text/markdown;charset=utf-8');
+      showToast('Downloaded CAPSULE.md to Downloads folder');
+    } else if (fileType === 'transcript') {
+      const content = buildFullTranscriptMarkdown(extractionResult);
+      downloadSingleFile(content, `${safeTitle}_FULL_TRANSCRIPT.md`, 'text/markdown;charset=utf-8');
+      showToast('Downloaded FULL_TRANSCRIPT.md to Downloads folder');
+    } else if (fileType === 'json') {
+      const content = JSON.stringify(buildCapsuleJson(extractionResult, summary), null, 2);
+      downloadSingleFile(content, `${safeTitle}_capsule.json`, 'application/json;charset=utf-8');
+      showToast('Downloaded capsule.json to Downloads folder');
+    }
+  };
+
   const getCompletenessBadge = (status: CompletenessStatus) => {
     switch (status) {
       case 'COMPLETE':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            <CheckCircle2 className="w-3 h-3" />
             Complete
           </span>
         );
       case 'PARTIAL':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
-            <AlertTriangle className="w-3.5 h-3.5" />
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+            <AlertTriangle className="w-3 h-3" />
             Partial
           </span>
         );
       case 'UNVERIFIED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
-            <ShieldCheck className="w-3.5 h-3.5" />
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
+            <ShieldCheck className="w-3 h-3" />
             Unverified
           </span>
         );
     }
   };
 
+  // Calculate transcript length warning
+  const fullTranscriptLength = extractionResult
+    ? extractionResult.messages.reduce((acc, m) => acc + m.content.length, 0)
+    : 0;
+  const isLargeTranscript = fullTranscriptLength > 16000;
+
   return (
-    <div className="w-[380px] min-h-[520px] bg-slate-950 text-slate-100 flex flex-col justify-between p-4 selection:bg-cyan-500/30 select-none">
+    <div className="w-[380px] max-h-[580px] overflow-y-auto bg-slate-950 text-slate-100 flex flex-col justify-between p-3.5 selection:bg-cyan-500/30 select-none">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 bg-cyan-600 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-lg border border-cyan-400/30 animate-fade-in flex items-center gap-1.5">
+        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-50 bg-cyan-600 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-xl border border-cyan-400/40 animate-fade-in flex items-center gap-1.5 whitespace-nowrap">
           <Sparkles className="w-3.5 h-3.5" />
           <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* Header */}
+      {/* Main Content Area */}
       <div>
-        <div className="flex items-center justify-between border-b border-slate-800/80 pb-3 mb-3">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 mb-2.5">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-cyan-500 to-indigo-600 flex items-center justify-center shadow-md shadow-cyan-500/20">
               <Layers className="w-4 h-4 text-white" />
@@ -283,56 +365,61 @@ export const App: React.FC = () => {
               <h1 className="text-sm font-bold tracking-tight text-white flex items-center gap-1.5">
                 Context Bridge
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                  v1.0
+                  v1.1
                 </span>
               </h1>
-              <p className="text-[11px] text-slate-400">Single-Conversation Context Capsule</p>
+              <p className="text-[10px] text-slate-400">Single-Conversation Context Capsule</p>
             </div>
           </div>
 
           <button
             onClick={checkActiveTab}
             title="Refresh Tab Info"
-            className="p-1.5 rounded-md hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors"
+            className="p-1.5 rounded-md hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Tab & Conversation Info Banner */}
-        <div className="bg-slate-900/90 rounded-xl p-3 border border-slate-800 mb-3 shadow-inner">
-          <div className="flex items-start justify-between gap-2 mb-1.5">
+        <div className="bg-slate-900/90 rounded-xl p-2.5 border border-slate-800 mb-2.5 shadow-inner">
+          <div className="flex items-start justify-between gap-2 mb-1">
             <span className="text-[10px] font-medium tracking-wide uppercase text-slate-400">Active Chat</span>
             {extractionResult ? (
               getCompletenessBadge(extractionResult.completeness)
             ) : (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
                 {activeTabInfo.isChatGPT ? 'Ready' : 'Inactive Tab'}
               </span>
             )}
           </div>
 
-          <div className="font-semibold text-xs text-slate-200 truncate" title={extractionResult?.conversationTitle || activeTabInfo.title}>
+          <div
+            className="font-semibold text-xs text-slate-200 truncate"
+            title={extractionResult?.conversationTitle || activeTabInfo.title}
+          >
             {extractionResult?.conversationTitle || activeTabInfo.title || 'No active tab'}
           </div>
 
           <div className="text-[10px] text-slate-500 truncate mt-0.5">
-            {extractionResult ? `ID: ${extractionResult.conversationId}` : activeTabInfo.url || 'Navigate to chatgpt.com'}
+            {extractionResult
+              ? `ID: ${extractionResult.conversationId}`
+              : activeTabInfo.url || 'Navigate to chatgpt.com'}
           </div>
 
           {/* Warning Banner if Partial or non-ChatGPT */}
           {!activeTabInfo.isChatGPT && (
-            <div className="mt-2.5 p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px] flex items-center gap-1.5">
+            <div className="mt-2 p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px] flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>Context Bridge works only on active ChatGPT conversation tabs.</span>
             </div>
           )}
 
           {extractionResult?.completeness === 'PARTIAL' && (
-            <div className="mt-2.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] flex items-start gap-1.5">
+            <div className="mt-2 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <div>
-                <div className="font-medium">Partial Extraction Warning</div>
+                <div className="font-medium text-[10px]">Partial Extraction Warning</div>
                 <div className="text-[10px] text-amber-400/80">{extractionResult.completenessReason}</div>
               </div>
             </div>
@@ -341,78 +428,275 @@ export const App: React.FC = () => {
 
         {/* Message Metrics Card */}
         {extractionResult && (
-          <div className="grid grid-cols-3 gap-2 mb-3">
-            <div className="bg-slate-900/80 rounded-lg p-2 border border-slate-800/80 text-center">
-              <div className="text-[10px] text-slate-400">Total Turns</div>
-              <div className="text-base font-bold text-cyan-400">{extractionResult.counts.total}</div>
+          <div className="grid grid-cols-3 gap-1.5 mb-2.5">
+            <div className="bg-slate-900/80 rounded-lg p-1.5 border border-slate-800/80 text-center">
+              <div className="text-[9px] text-slate-400">Total Turns</div>
+              <div className="text-sm font-bold text-cyan-400">{extractionResult.counts.total}</div>
             </div>
-            <div className="bg-slate-900/80 rounded-lg p-2 border border-slate-800/80 text-center">
-              <div className="text-[10px] text-slate-400">User / AI</div>
-              <div className="text-base font-bold text-slate-200">
+            <div className="bg-slate-900/80 rounded-lg p-1.5 border border-slate-800/80 text-center">
+              <div className="text-[9px] text-slate-400">User / AI</div>
+              <div className="text-sm font-bold text-slate-200">
                 {extractionResult.counts.user} / {extractionResult.counts.assistant}
               </div>
             </div>
-            <div className="bg-slate-900/80 rounded-lg p-2 border border-slate-800/80 text-center">
-              <div className="text-[10px] text-slate-400">Code Blocks</div>
-              <div className="text-base font-bold text-indigo-400">
+            <div className="bg-slate-900/80 rounded-lg p-1.5 border border-slate-800/80 text-center">
+              <div className="text-[9px] text-slate-400">Code Blocks</div>
+              <div className="text-sm font-bold text-indigo-400">
                 {extractionResult.messages.reduce((acc, m) => acc + m.codeBlocks.length, 0)}
               </div>
             </div>
           </div>
         )}
 
-        {/* Capsule Download Status */}
+        {/* Primary Action 1 & 2 Workflow Buttons */}
+        <div className="space-y-1.5 mb-2.5">
+          {/* Action 1: Extract This Chat */}
+          <button
+            onClick={handleExtractChat}
+            disabled={loading || !activeTabInfo.isChatGPT}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs transition-all shadow-md bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 active:scale-[0.98] text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          >
+            {loading ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <MessageSquare className="w-3.5 h-3.5" />
+            )}
+            <span>1. Extract This Chat</span>
+          </button>
+
+          {/* Action 2: Generate Capsule */}
+          <button
+            onClick={handleGenerateCapsule}
+            disabled={loading || !extractionResult}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs transition-all shadow-md bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 active:scale-[0.98] text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>2. Generate Capsule (ZIP)</span>
+          </button>
+        </div>
+
+        {/* Where Extracted Capsule is Saving Callout */}
         {downloadStatus && (
-          <div className="mb-3 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] flex items-center justify-between">
-            <div className="flex items-center gap-1.5 truncate">
+          <div className="mb-2.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px]">
+            <div className="flex items-center gap-1.5 font-semibold text-emerald-400 mb-0.5">
               <FileArchive className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{downloadStatus}</span>
+              <span>Where is the capsule saved?</span>
             </div>
-            <span className="text-[10px] font-semibold text-emerald-400 shrink-0">ZIP Ready</span>
+            <div className="text-[10px] text-slate-300">
+              Downloaded to your computer's default <strong className="text-white">Downloads</strong> folder as{' '}
+              <span className="text-emerald-400 font-mono">ChatCapsule.zip</span>.
+            </div>
+          </div>
+        )}
+
+        {/* DEDICATED MANUAL CAPSULE TRANSFER PANEL */}
+        {extractionResult && (
+          <div className="mt-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1">
+                <Paperclip className="w-3 h-3" />
+                Manual Capsule Transfer
+              </span>
+              <span className="text-[9px] text-slate-500">Pick transfer method</span>
+            </div>
+
+            {/* Transfer Tab Selectors */}
+            <div className="grid grid-cols-3 gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 mb-2.5">
+              <button
+                onClick={() => setActiveTransferTab('copy')}
+                className={`text-[10px] font-medium py-1 px-1.5 rounded-md transition-all cursor-pointer ${
+                  activeTransferTab === 'copy'
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                }`}
+              >
+                Copy Capsule
+              </button>
+              <button
+                onClick={() => setActiveTransferTab('download')}
+                className={`text-[10px] font-medium py-1 px-1.5 rounded-md transition-all cursor-pointer ${
+                  activeTransferTab === 'download'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                }`}
+              >
+                Download Files
+              </button>
+              <button
+                onClick={() => setActiveTransferTab('newchat')}
+                className={`text-[10px] font-medium py-1 px-1.5 rounded-md transition-all cursor-pointer ${
+                  activeTransferTab === 'newchat'
+                    ? 'bg-slate-700 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                }`}
+              >
+                Open New Chat
+              </button>
+            </div>
+
+            {/* TAB CONTENT: OPTION A - COPY CAPSULE */}
+            {activeTransferTab === 'copy' && (
+              <div className="space-y-1.5 bg-slate-900/60 p-2 rounded-xl border border-slate-800">
+                <div className="text-[10px] text-slate-400 mb-1 flex items-center justify-between">
+                  <span>Copy components to clipboard:</span>
+                  {fullTranscriptLength > 0 && (
+                    <span className="text-[9px] text-slate-500 font-mono">
+                      ~{(fullTranscriptLength / 1024).toFixed(1)} KB
+                    </span>
+                  )}
+                </div>
+
+                {/* Copy Option 1: Copy CAPSULE.md */}
+                <button
+                  onClick={handleCopyCapsuleMarkdown}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Copy CAPSULE.md (Summary)</span>
+                  </span>
+                  {copiedKey === 'capsule-md' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </button>
+
+                {/* Copy Option 2: Copy Continuation Prompt */}
+                <button
+                  onClick={handleCopyPrompt}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Copy Continuation Prompt</span>
+                  </span>
+                  {copiedKey === 'prompt' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </button>
+
+                {/* Copy Option 3: Copy Full Transcript (Explicit Request) */}
+                <button
+                  onClick={handleCopyFullTranscript}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-xs font-medium border border-slate-700/80 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FileCode className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Copy Full Transcript</span>
+                  </span>
+                  {copiedKey === 'full-transcript' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </button>
+
+                {/* Warning when content is too large for single message */}
+                {isLargeTranscript && (
+                  <div className="p-1.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[9px] flex items-start gap-1 mt-1">
+                    <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>
+                      Large transcript ({fullTranscriptLength.toLocaleString()} chars). Pasting directly may exceed ChatGPT message limits. Attach the downloaded files instead.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB CONTENT: OPTION B - DOWNLOAD AND MANUALLY ATTACH */}
+            {activeTransferTab === 'download' && (
+              <div className="space-y-2 bg-slate-900/60 p-2.5 rounded-xl border border-slate-800 text-[11px]">
+                <div>
+                  <span className="text-[10px] text-slate-400 block mb-1">Download individual files or archive:</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      onClick={() => handleDownloadSingleFile('capsule')}
+                      className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded border border-slate-700 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      CAPSULE.md
+                    </button>
+                    <button
+                      onClick={() => handleDownloadSingleFile('transcript')}
+                      className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded border border-slate-700 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      TRANSCRIPT
+                    </button>
+                    <button
+                      onClick={() => handleDownloadSingleFile('json')}
+                      className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded border border-slate-700 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      capsule.json
+                    </button>
+                  </div>
+                </div>
+
+                {/* Clear Attachment Instructions */}
+                <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800 text-[10px] space-y-1">
+                  <div className="font-semibold text-slate-200 flex items-center gap-1">
+                    <Info className="w-3 h-3 text-cyan-400" />
+                    <span>How to attach in New Chat:</span>
+                  </div>
+                  <ol className="list-decimal list-inside text-slate-400 space-y-0.5">
+                    <li>Open a new ChatGPT conversation.</li>
+                    <li>Click the 📎 (Paperclip) button in ChatGPT prompt input.</li>
+                    <li>
+                      Attach <strong className="text-slate-200">CAPSULE.md</strong> and{' '}
+                      <strong className="text-slate-200">FULL_TRANSCRIPT.md</strong>.
+                    </li>
+                    <li>Paste the ready-to-copy continuation prompt below.</li>
+                  </ol>
+                  <div className="text-[9px] text-amber-400/90 pt-0.5">
+                    *Note: Do not attach the raw .ZIP archive directly unless using Advanced Analysis. Attaching .md files directly is recognized natively by ChatGPT.
+                  </div>
+                </div>
+
+                {/* Ready-to-copy prompt button */}
+                <button
+                  onClick={handleCopyPrompt}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 text-xs font-semibold border border-indigo-500/30 transition-colors cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Ready Continuation Prompt</span>
+                </button>
+              </div>
+            )}
+
+            {/* TAB CONTENT: OPTION C - OPEN NEW CHAT */}
+            {activeTransferTab === 'newchat' && (
+              <div className="space-y-2 bg-slate-900/60 p-2.5 rounded-xl border border-slate-800 text-[11px]">
+                <div className="text-[10px] text-slate-300">
+                  Launches a fresh ChatGPT tab in your browser and automatically copies the continuation prompt with instructions for the assistant.
+                </div>
+
+                <button
+                  onClick={handleContinueInNewChat}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs transition-all shadow-md bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Launch New Chat & Copy Prompt</span>
+                </button>
+
+                <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10px] text-slate-400 space-y-1">
+                  <div className="font-medium text-slate-200">Next steps in new chat:</div>
+                  <div>1. Press <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-300">Cmd+V</kbd> / <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-300">Ctrl+V</kbd> to paste the continuation prompt.</div>
+                  <div>2. Attach your downloaded <span className="text-cyan-400 font-mono">CAPSULE.md</span> file.</div>
+                  <div>3. Send the message to seamlessly pick up where you left off!</div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Primary Actions (Exactly Three Buttons) */}
-      <div className="space-y-2 mt-auto pt-2 border-t border-slate-800/80">
-        {/* Action 1: Extract This Chat */}
-        <button
-          onClick={handleExtractChat}
-          disabled={loading || !activeTabInfo.isChatGPT}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl font-semibold text-xs transition-all shadow-md bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 active:scale-[0.98] text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-        >
-          {loading ? (
-            <RefreshCw className="w-4 h-4 animate-spin" />
-          ) : (
-            <MessageSquare className="w-4 h-4" />
-          )}
-          <span>1. Extract This Chat</span>
-        </button>
-
-        {/* Action 2: Generate Capsule */}
-        <button
-          onClick={handleGenerateCapsule}
-          disabled={loading || !extractionResult}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl font-semibold text-xs transition-all shadow-md bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 active:scale-[0.98] text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          <span>2. Generate Capsule (ZIP)</span>
-        </button>
-
-        {/* Action 3: Continue in New Chat */}
-        <button
-          onClick={handleContinueInNewChat}
-          disabled={loading || !extractionResult}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl font-semibold text-xs transition-all shadow-md bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-slate-100 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <ArrowRightCircle className="w-4 h-4 text-cyan-400" />
-          <span>3. Continue in New Chat</span>
-        </button>
-
-        {/* Status Bar */}
-        <div className="text-[10px] text-slate-500 text-center truncate pt-1">
-          {statusMessage}
-        </div>
+      {/* Footer Status Bar */}
+      <div className="text-[10px] text-slate-500 text-center truncate pt-2 mt-2 border-t border-slate-900">
+        {statusMessage}
       </div>
     </div>
   );
