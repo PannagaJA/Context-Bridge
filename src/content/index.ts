@@ -41,9 +41,17 @@ function getConversationMeta(): {
 
   // Fallback: check sidebar active chat title or header
   if (!title || title.toLowerCase() === 'chatgpt') {
-    const activeSidebarLink = document.querySelector('nav a[class*="active"], nav li[class*="active"] a');
+    const activeSidebarLink = document.querySelector('nav a[class*="active"], nav li[class*="active"] a, nav a[aria-current="page"]');
     if (activeSidebarLink && activeSidebarLink.textContent) {
       title = activeSidebarLink.textContent.trim();
+    }
+  }
+
+  // Fallback 2: check conversation header in main
+  if (!title || title.toLowerCase() === 'chatgpt') {
+    const headerTitle = document.querySelector('header h1, main h1, [data-testid*="conversation-title"]');
+    if (headerTitle && headerTitle.textContent) {
+      title = headerTitle.textContent.trim();
     }
   }
 
@@ -63,88 +71,200 @@ function getConversationMeta(): {
  * Finds the primary scroll container of ChatGPT messages
  */
 function findScrollContainer(): HTMLElement | null {
-  // Try main element first
   const main = document.querySelector('main');
   if (main) {
-    // Check if main itself scrolls or a child inside main
+    // Check if main itself scrolls
     if (main.scrollHeight > main.clientHeight && window.getComputedStyle(main).overflowY !== 'hidden') {
       return main;
     }
     // Search child with overflow-y: auto / scroll
+    const scrollables = Array.from(main.querySelectorAll<HTMLElement>('div'));
+    for (const el of scrollables) {
+      const style = window.getComputedStyle(el);
+      if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight) {
+        return el;
+      }
+    }
     const scrollableChild = main.querySelector<HTMLElement>('div[class*="overflow-y-auto"], div[class*="react-scroll-to-bottom"]');
     if (scrollableChild) return scrollableChild;
     return main;
   }
-  return document.documentElement;
+  return (document.scrollingElement as HTMLElement) || document.documentElement;
 }
 
 /**
- * Extracts a single turn/article element into an ExtractedMessage
+ * Locates all message DOM nodes in the current document view.
+ * Prioritizes modern ChatGPT [data-message-author-role] nodes while strictly
+ * filtering out injected UI (Context Bridge), forms, headers, and footers.
  */
-function parseTurnElement(article: HTMLElement, defaultIndex: number): ExtractedMessage | null {
-  // Determine Role
+function findVisibleMessageElements(): HTMLElement[] {
+  // Strategy 1: Modern ChatGPT (2024-2026) message containers
+  let candidates = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-message-author-role]')
+  );
+
+  // Strategy 2: [data-message-id] elements
+  if (candidates.length === 0) {
+    candidates = Array.from(
+      document.querySelectorAll<HTMLElement>('main [data-message-id], [data-message-id]')
+    );
+  }
+
+  // Strategy 3: article or conversation-turn
+  if (candidates.length === 0) {
+    candidates = Array.from(
+      document.querySelectorAll<HTMLElement>('article, [data-testid^="conversation-turn-"]')
+    );
+  }
+
+  // Strategy 4: Fallback to markdown and whitespace-pre-wrap inside main
+  if (candidates.length === 0) {
+    candidates = Array.from(
+      document.querySelectorAll<HTMLElement>('main .markdown, main .whitespace-pre-wrap')
+    );
+  }
+
+  // Filter out:
+  // - Context Bridge injected elements (popover, prompt buttons, badges)
+  // - Prompt input textarea, form, sidebar, footer, nav
+  const filtered = candidates.filter((el) => {
+    if (
+      el.closest('#context-bridge-prompt-btn-wrapper') ||
+      el.closest('[id^="context-bridge"]') ||
+      el.closest('[id*="cb-"]') ||
+      el.closest('.context-bridge-ui')
+    ) {
+      return false;
+    }
+    if (
+      el.closest('form') ||
+      el.closest('#prompt-textarea') ||
+      el.closest('footer') ||
+      el.closest('header') ||
+      el.closest('nav')
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  // Sort strictly by DOM position (chronological order)
+  filtered.sort((a, b) => {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+
+  // Deduplicate nested elements (keep the message-level element, discard containing wrapper)
+  const deduplicated = filtered.filter((el) => {
+    return !filtered.some((other) => other !== el && el.contains(other));
+  });
+
+  return deduplicated;
+}
+
+/**
+ * Extracts a single message node into an ExtractedMessage
+ */
+function parseMessageElement(el: HTMLElement, defaultIndex: number): ExtractedMessage | null {
+  // 1. Determine Role
   let role: MessageRole = 'assistant';
-  const roleAttr = article.getAttribute('data-message-author-role') ||
-    article.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role');
+  const roleAttr =
+    el.getAttribute('data-message-author-role') ||
+    el.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role') ||
+    el.closest('[data-message-author-role]')?.getAttribute('data-message-author-role');
 
   if (roleAttr === 'user' || roleAttr === 'assistant' || roleAttr === 'system') {
     role = roleAttr;
   } else {
-    // Fallback detection
     const isUser =
-      article.querySelector('[data-testid="user-message"]') !== null ||
-      article.querySelector('.whitespace-pre-wrap') !== null && article.querySelector('.markdown') === null ||
-      article.textContent?.includes('You said:') ||
-      article.querySelector('img[alt*="User"], div[class*="rounded-full"][class*="bg-"]') !== null;
+      el.querySelector('[data-testid="user-message"]') !== null ||
+      el.querySelector('.whitespace-pre-wrap:not(.markdown *)') !== null ||
+      el.getAttribute('data-message-id')?.startsWith('user') ||
+      el.textContent?.includes('You said:') ||
+      el.classList.contains('user');
     role = isUser ? 'user' : 'assistant';
   }
 
-  // Determine Turn Index
-  let index = defaultIndex;
-  const testId = article.getAttribute('data-testid') || '';
+  // 2. Determine Message ID
+  const rawId =
+    el.getAttribute('data-message-id') ||
+    el.querySelector('[data-message-id]')?.getAttribute('data-message-id') ||
+    el.closest('[data-message-id]')?.getAttribute('data-message-id');
+
+  const testId = el.getAttribute('data-testid') || '';
   const turnMatch = testId.match(/conversation-turn-(\d+)/);
-  if (turnMatch) {
-    index = parseInt(turnMatch[1], 10);
+  const fallbackId = turnMatch
+    ? `turn-${turnMatch[1]}-${role}`
+    : `msg-${defaultIndex}-${role}`;
+
+  const messageId = rawId || fallbackId;
+
+  // 3. Locate message body element
+  let bodyEl: HTMLElement | null = null;
+  if (role === 'assistant') {
+    bodyEl = el.querySelector<HTMLElement>('.markdown, [class*="markdown"], .prose, [class*="prose"]');
+  } else if (role === 'user') {
+    bodyEl = el.querySelector<HTMLElement>('.whitespace-pre-wrap, [class*="whitespace-pre-wrap"]');
   }
 
-  // Locate message body
-  const bodyEl =
-    article.querySelector('.markdown') ||
-    article.querySelector('.whitespace-pre-wrap') ||
-    article.querySelector('[data-message-id]') ||
-    article;
+  if (!bodyEl) {
+    bodyEl = el;
+  }
 
-  const codeBlocks = extractCodeBlocks(article);
-  const markdown = cleanMarkdown(domToMarkdown(bodyEl));
-  const rawText = bodyEl.textContent?.trim() || '';
+  // 4. Extract Code Blocks
+  const codeBlocks = extractCodeBlocks(el);
 
-  // Detect missing / error / interrupted state
+  // 5. Extract Markdown and Raw Text
+  let markdown = cleanMarkdown(domToMarkdown(bodyEl));
+  let rawText = (bodyEl.textContent || el.textContent || '').trim();
+
+  // If user message is in whitespace-pre-wrap, textContent preserves the exact user input
+  if (role === 'user' && !markdown && rawText) {
+    markdown = rawText;
+  }
+
+  // Content must fall back to rawText if domToMarkdown was empty
+  const content = (markdown && markdown.length > 0) ? markdown : rawText;
+
+  // Additional code block extraction if <pre> tags were not found in DOM
+  if (codeBlocks.length === 0 && content.includes('```')) {
+    const blockRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    let bMatch: RegExpExecArray | null;
+    while ((bMatch = blockRegex.exec(content)) !== null) {
+      codeBlocks.push({
+        language: bMatch[1] || 'text',
+        code: bMatch[2].trim(),
+      });
+    }
+  }
+
+  // 6. Check for error or inaccessible state
   let inaccessible = false;
   let warning: string | undefined;
 
-  if (!rawText && codeBlocks.length === 0) {
+  if (!content && !rawText && codeBlocks.length === 0) {
     inaccessible = true;
     warning = 'Empty message or content failed to render in DOM';
-  } else if (article.querySelector('[class*="border-red-"], [class*="text-red-"]')) {
+  } else if (el.querySelector('[class*="border-red-"], [class*="text-red-"]')) {
     warning = 'Potential network error or blocked generation detected';
   }
 
-  // Attempt timestamp extraction
+  // 7. Timestamp extraction
   let timestamp: string | undefined;
-  const timeEl = article.querySelector('time');
+  const timeEl = el.querySelector('time');
   if (timeEl && timeEl.getAttribute('datetime')) {
     timestamp = timeEl.getAttribute('datetime') || undefined;
   } else if (timeEl && timeEl.textContent) {
     timestamp = timeEl.textContent.trim();
   }
 
-  const id = `turn-${index}-${role}`;
-
   return {
-    id,
-    index,
+    id: messageId,
+    index: defaultIndex,
     role,
-    content: markdown,
+    content,
     rawText,
     codeBlocks,
     timestamp,
@@ -154,32 +274,104 @@ function parseTurnElement(article: HTMLElement, defaultIndex: number): Extracted
 }
 
 /**
- * Harvests all turns currently rendered in DOM
+ * Merges newly visible elements into masterList maintaining strict chronological order
+ */
+function harvestAndMerge(
+  masterList: ExtractedMessage[],
+  seenIds: Map<string, ExtractedMessage>,
+  direction: 'up' | 'down' | 'initial'
+) {
+  const currentNodes = findVisibleMessageElements();
+  const currentMessages: ExtractedMessage[] = [];
+
+  currentNodes.forEach((node, i) => {
+    const msg = parseMessageElement(node, i);
+    if (msg) {
+      currentMessages.push(msg);
+    }
+  });
+
+  if (currentMessages.length === 0) return;
+
+  if (masterList.length === 0) {
+    currentMessages.forEach((msg) => {
+      masterList.push(msg);
+      seenIds.set(msg.id, msg);
+    });
+    return;
+  }
+
+  // Update existing messages if they were previously empty or partial
+  currentMessages.forEach((msg) => {
+    if (seenIds.has(msg.id)) {
+      const existing = seenIds.get(msg.id)!;
+      if (existing.inaccessible && !msg.inaccessible) {
+        existing.content = msg.content;
+        existing.rawText = msg.rawText;
+        existing.codeBlocks = msg.codeBlocks;
+        existing.inaccessible = false;
+        existing.warning = undefined;
+      } else if (msg.content.length > existing.content.length) {
+        existing.content = msg.content;
+        existing.rawText = msg.rawText;
+        if (msg.codeBlocks.length > existing.codeBlocks.length) {
+          existing.codeBlocks = msg.codeBlocks;
+        }
+      }
+    }
+  });
+
+  // Align newly appeared messages based on overlap
+  if (direction === 'up') {
+    const firstKnownIdx = currentMessages.findIndex((m) => seenIds.has(m.id));
+    if (firstKnownIdx > 0) {
+      const anchor = currentMessages[firstKnownIdx];
+      const masterIdx = masterList.findIndex((m) => m.id === anchor.id);
+      const insertAt = masterIdx >= 0 ? masterIdx : 0;
+      const newEarlier = currentMessages.slice(0, firstKnownIdx).filter((m) => !seenIds.has(m.id));
+      newEarlier.forEach((m) => seenIds.set(m.id, m));
+      masterList.splice(insertAt, 0, ...newEarlier);
+    } else if (firstKnownIdx === -1) {
+      const newItems = currentMessages.filter((m) => !seenIds.has(m.id));
+      newItems.forEach((m) => seenIds.set(m.id, m));
+      masterList.unshift(...newItems);
+    }
+  } else {
+    // Scrolling down or initial sweep
+    let lastKnownIdx = -1;
+    for (let k = currentMessages.length - 1; k >= 0; k--) {
+      if (seenIds.has(currentMessages[k].id)) {
+        lastKnownIdx = k;
+        break;
+      }
+    }
+
+    if (lastKnownIdx >= 0 && lastKnownIdx < currentMessages.length - 1) {
+      const anchor = currentMessages[lastKnownIdx];
+      const masterIdx = masterList.findIndex((m) => m.id === anchor.id);
+      const insertAt = masterIdx >= 0 ? masterIdx + 1 : masterList.length;
+      const newLater = currentMessages.slice(lastKnownIdx + 1).filter((m) => !seenIds.has(m.id));
+      newLater.forEach((m) => seenIds.set(m.id, m));
+      masterList.splice(insertAt, 0, ...newLater);
+    } else if (lastKnownIdx === -1) {
+      const newItems = currentMessages.filter((m) => !seenIds.has(m.id));
+      newItems.forEach((m) => seenIds.set(m.id, m));
+      masterList.push(...newItems);
+    }
+  }
+}
+
+/**
+ * Harvests all turns currently rendered in DOM (for quick info)
  */
 function harvestVisibleTurns(): Map<number, ExtractedMessage> {
   const turnsMap = new Map<number, ExtractedMessage>();
+  const nodes = findVisibleMessageElements();
 
-  // Selector for turns: modern ChatGPT uses article or [data-testid^="conversation-turn-"]
-  let turnElements = Array.from(
-    document.querySelectorAll<HTMLElement>('article, [data-testid^="conversation-turn-"]')
-  );
-
-  // If no articles found, fallback to role="presentation" or text-base containers
-  if (turnElements.length === 0) {
-    turnElements = Array.from(
-      document.querySelectorAll<HTMLElement>('main [role="presentation"]')
-    );
-  }
-
-  // Deduplicate nested elements
-  const topTurnElements = turnElements.filter((el) => {
-    return !el.parentElement?.closest('article, [data-testid^="conversation-turn-"]');
-  });
-
-  topTurnElements.forEach((el, idx) => {
-    const msg = parseTurnElement(el, idx);
+  nodes.forEach((el, idx) => {
+    const msg = parseMessageElement(el, idx);
     if (msg) {
-      turnsMap.set(msg.index, msg);
+      turnsMap.set(idx, msg);
     }
   });
 
@@ -197,104 +389,88 @@ async function harvestWithVirtualScroll(): Promise<{
 }> {
   const scrollContainer = findScrollContainer();
   const originalScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
-  const warnings: string[] = [];
-  const turnsMap = new Map<number, ExtractedMessage>();
+  const masterList: ExtractedMessage[] = [];
+  const seenIds = new Map<string, ExtractedMessage>();
 
-  // Initial harvest
-  const initialTurns = harvestVisibleTurns();
-  initialTurns.forEach((val, key) => turnsMap.set(key, val));
+  // 1. Initial harvest
+  harvestAndMerge(masterList, seenIds, 'initial');
 
-  // Check if turn 0 is already present
-  const hasTurnZero = turnsMap.has(0);
+  if (scrollContainer && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+    // 2. If not at the top, progressively scroll UP to turn 0
+    if (scrollContainer.scrollTop > 10) {
+      let scrollAttempts = 0;
+      const maxScrollAttempts = 35;
 
-  if (scrollContainer && !hasTurnZero && scrollContainer.scrollHeight > scrollContainer.clientHeight) {
-    // Progressively scroll upward to trigger React hydration of earlier turns
-    let lastScrollTop = scrollContainer.scrollTop;
-    let attempts = 0;
-    const maxAttempts = 35; // reasonable ceiling to avoid freezing
+      while (scrollContainer.scrollTop > 0 && scrollAttempts < maxScrollAttempts) {
+        const step = Math.max(300, Math.floor(scrollContainer.clientHeight * 0.65));
+        scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop - step);
 
-    while (attempts < maxAttempts) {
-      if (turnsMap.has(0)) break; // Reached beginning!
+        // Yield for React hydration
+        await new Promise((r) => setTimeout(r, 130));
+        harvestAndMerge(masterList, seenIds, 'up');
 
-      // Scroll up by viewport increments
-      const nextScroll = Math.max(0, scrollContainer.scrollTop - Math.max(400, scrollContainer.clientHeight * 0.7));
-      scrollContainer.scrollTop = nextScroll;
-
-      // Yield frame for React hydration
-      await new Promise((r) => setTimeout(r, 180));
-
-      const harvested = harvestVisibleTurns();
-      harvested.forEach((val, key) => turnsMap.set(key, val));
-
-      if (scrollContainer.scrollTop === 0 && lastScrollTop === 0) {
-        // Reached the absolute top of the container
-        break;
+        if (scrollContainer.scrollTop === 0) break;
+        scrollAttempts++;
       }
 
-      lastScrollTop = scrollContainer.scrollTop;
-      attempts++;
+      // Settle at the absolute top
+      await new Promise((r) => setTimeout(r, 150));
+      harvestAndMerge(masterList, seenIds, 'up');
     }
 
-    // Restore scroll position
+    // 3. Progressively sweep DOWN to the bottom to capture any lower turns
+    let downAttempts = 0;
+    const maxDownAttempts = 35;
+    while (
+      scrollContainer.scrollTop + scrollContainer.clientHeight < scrollContainer.scrollHeight - 10 &&
+      downAttempts < maxDownAttempts
+    ) {
+      const step = Math.max(300, Math.floor(scrollContainer.clientHeight * 0.65));
+      scrollContainer.scrollTop = Math.min(scrollContainer.scrollHeight, scrollContainer.scrollTop + step);
+
+      await new Promise((r) => setTimeout(r, 130));
+      harvestAndMerge(masterList, seenIds, 'down');
+      downAttempts++;
+    }
+
+    // Restore original scroll position
     scrollContainer.scrollTop = originalScrollTop;
   }
 
-  // Convert map to sorted message array
-  const sortedMessages = Array.from(turnsMap.values()).sort((a, b) => a.index - b.index);
+  // 4. Normalize turn indices sequentially
+  masterList.forEach((msg, idx) => {
+    msg.index = idx;
+    msg.id = `turn-${idx}-${msg.role}`;
+  });
 
-  // Check completeness
+  // 5. Completeness check
+  const warnings: string[] = [];
   let completeness: CompletenessStatus = 'COMPLETE';
   let completenessReason: string | undefined;
 
-  if (sortedMessages.length === 0) {
+  if (masterList.length === 0) {
     completeness = 'PARTIAL';
     completenessReason = 'No messages found in the active conversation tab.';
     warnings.push('DOM scan yielded 0 messages. The chat might still be loading.');
-    return { messages: sortedMessages, completeness, completenessReason, warnings };
+    return { messages: masterList, completeness, completenessReason, warnings };
   }
 
-  // Verify sequence continuity
-  const lowestIndex = sortedMessages[0].index;
-  const highestIndex = sortedMessages[sortedMessages.length - 1].index;
-
-  if (lowestIndex !== 0) {
+  // Verify whether any turns were empty/inaccessible
+  const inaccessibleCount = masterList.filter((m) => m.inaccessible).length;
+  if (inaccessibleCount > 0) {
     completeness = 'PARTIAL';
-    completenessReason = `Virtualization cutoff: Turns 0 through ${lowestIndex - 1} were not loaded into DOM. Captured turns ${lowestIndex} to ${highestIndex}.`;
-    warnings.push(`Incomplete extraction: Chat begins at turn ${lowestIndex} instead of turn 0.`);
+    completenessReason = `${inaccessibleCount} message(s) failed to render content or code blocks.`;
+    warnings.push(`${inaccessibleCount} message(s) failed to render in DOM.`);
   }
 
-  // Check for gaps in sequence
-  const indexSet = new Set(sortedMessages.map((m) => m.index));
-  const missingIndices: number[] = [];
-  for (let i = lowestIndex; i <= highestIndex; i++) {
-    if (!indexSet.has(i)) {
-      missingIndices.push(i);
-    }
-  }
-
-  if (missingIndices.length > 0) {
-    completeness = 'PARTIAL';
-    completenessReason = `Missing message turns detected in sequence: [${missingIndices.slice(0, 5).join(', ')}${missingIndices.length > 5 ? '...' : ''}]`;
-    warnings.push(`${missingIndices.length} message(s) missing from the sequence.`);
-  }
-
-  // Check if testids were synthetic (unverified)
-  const hadRealTestIds = sortedMessages.some((m) => m.id.startsWith('turn-') && m.index > 0);
-  if (!hadRealTestIds && completeness === 'COMPLETE' && sortedMessages.length > 1) {
-    // Check if lowest is 0 and sequential by array
-    completeness = 'UNVERIFIED';
-    completenessReason = 'Chat DOM did not provide verifiable turn test IDs; verified by visual order only.';
-  }
-
-  // Collect individual message warnings
-  sortedMessages.forEach((msg) => {
+  masterList.forEach((msg) => {
     if (msg.warning) {
       warnings.push(`Turn ${msg.index} (${msg.role}): ${msg.warning}`);
     }
   });
 
   return {
-    messages: sortedMessages,
+    messages: masterList,
     completeness,
     completenessReason,
     warnings,

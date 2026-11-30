@@ -18,14 +18,14 @@ export function domToMarkdown(node: Node): string {
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
 
-  // Skip UI elements like buttons, SVGs, copy widgets, feedback thumbs
+  // Skip ONLY buttons, SVGs, icons, and copy-code action buttons
   if (
     tag === 'button' ||
     tag === 'svg' ||
     tag === 'path' ||
+    el.id?.startsWith('context-bridge') ||
     el.classList.contains('copy-code-button') ||
-    el.getAttribute('aria-label')?.toLowerCase().includes('copy') ||
-    el.getAttribute('data-testid')?.includes('copy')
+    (tag === 'button' && el.getAttribute('aria-label')?.toLowerCase().includes('copy'))
   ) {
     return '';
   }

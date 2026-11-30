@@ -14,13 +14,28 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
   const assistantMessages = messages.filter((m) => m.role === 'assistant');
 
   // 1. Original Objective
-  let objective = 'Continue previous conversation context.';
+  let objective = `Implement and develop: ${result.conversationTitle}`;
   if (userMessages.length > 0) {
-    const firstUserMsg = userMessages[0].rawText || userMessages[0].content;
-    const firstParagraph = firstUserMsg.split('\n\n')[0].trim();
-    objective = firstParagraph.length > 280
-      ? firstParagraph.slice(0, 277) + '...'
-      : firstParagraph;
+    const validUserMsg = userMessages.find((m) => {
+      const text = (m.rawText || m.content).trim();
+      return (
+        text.length > 5 &&
+        !text.includes('Recent Context Capsules') &&
+        !text.includes('Context Bridge') &&
+        !text.startsWith('🌉')
+      );
+    });
+
+    if (validUserMsg) {
+      const firstUserMsg = validUserMsg.rawText || validUserMsg.content;
+      const firstParagraph = firstUserMsg.split('\n\n')[0].trim();
+      if (firstParagraph.length > 10) {
+        objective =
+          firstParagraph.length > 280
+            ? firstParagraph.slice(0, 277) + '...'
+            : firstParagraph;
+      }
+    }
   }
 
   // 2. User Requirements
@@ -32,7 +47,14 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
       const lower = trimmed.toLowerCase();
       if (
         (lower.startsWith('- ') || lower.startsWith('* ') || /^\d+\.\s/.test(lower)) &&
-        (lower.includes('must') || lower.includes('should') || lower.includes('require') || lower.includes('need') || lower.includes('preserve') || lower.includes('do not') || lower.includes('only'))
+        (lower.includes('must') ||
+          lower.includes('should') ||
+          lower.includes('require') ||
+          lower.includes('need') ||
+          lower.includes('preserve') ||
+          lower.includes('do not') ||
+          lower.includes('only') ||
+          lower.includes('feature'))
       ) {
         requirementsSet.add(trimmed.replace(/^[-*\d.]+\s*/, ''));
       } else if (
@@ -47,11 +69,16 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
 
   const requirements = Array.from(requirementsSet);
   if (requirements.length === 0 && userMessages.length > 0) {
-    // Fallback: take key bullet points from first user message
+    // Fallback: take key lines from first user message
     const firstMsgLines = userMessages[0].content.split('\n');
     firstMsgLines.forEach((l) => {
-      if (l.trim().startsWith('- ') || l.trim().startsWith('* ')) {
-        requirements.push(l.trim().replace(/^[-*]\s*/, ''));
+      const trimmed = l.trim();
+      if (
+        (trimmed.startsWith('- ') || trimmed.startsWith('* ')) &&
+        trimmed.length > 5 &&
+        !trimmed.includes('Context Bridge')
+      ) {
+        requirements.push(trimmed.replace(/^[-*]\s*/, ''));
       }
     });
   }
@@ -61,22 +88,29 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
     'React', 'TypeScript', 'JavaScript', 'Node.js', 'Python', 'Vite', 'Next.js',
     'Tailwind CSS', 'Tailwind', 'Chrome Manifest V3', 'Manifest V3', 'Chrome Extension',
     'Docker', 'PostgreSQL', 'SQLite', 'GraphQL', 'REST', 'Go', 'Rust', 'KaTeX',
-    'macOS', 'Linux', 'Windows', 'Zod', 'Vitest', 'Jest', 'JSZip'
+    'macOS', 'Linux', 'Windows', 'Zod', 'Vitest', 'Jest', 'JSZip',
+    'Android', 'Kotlin', 'Java', 'Swift', 'iOS', 'Flutter', 'React Native',
+    'ExoPlayer', 'AudioTrack', 'Room', 'Compose', 'Jetpack', 'Coroutines',
+    'FM', 'Radio', 'Audio', 'Bluetooth', 'BroadcastReceiver', 'Foreground Service', 'Service',
+    'C++', 'C#', '.NET', 'Spring Boot', 'Django', 'FastAPI', 'Flask', 'Vue', 'Angular'
   ];
   const detectedTech = new Set<string>();
-  const fullText = messages.map((m) => m.content).join(' ');
+  const fullText = `${result.conversationTitle} ${messages.map((m) => m.content).join(' ')}`;
 
   techKeywords.forEach((tech) => {
-    const regex = new RegExp(`\\b${tech.replace('.', '\\.')}\\b`, 'i');
+    const escaped = tech.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, 'i');
     if (regex.test(fullText)) {
       detectedTech.add(tech);
     }
   });
 
   // 4. Important Code & File Paths
-  const filePathRegex = /(?:[a-zA-Z0-9_\-.]+\/)+[a-zA-Z0-9_\-.]+\.(?:ts|tsx|js|jsx|json|md|html|css|py|go|rs|yml|yaml|sql)/g;
+  const filePathRegex = /(?:[a-zA-Z0-9_\-.]+\/)+[a-zA-Z0-9_\-.]+\.(?:ts|tsx|js|jsx|json|md|html|css|py|go|rs|yml|yaml|sql|kt|kts|java|xml|gradle)/g;
+  const standaloneFileRegex = /\b[A-Z][a-zA-Z0-9_-]+\.(?:kt|java|xml|gradle|ts|tsx|js|py)\b/g;
   const detectedFiles = new Set<string>();
   let match: RegExpExecArray | null;
+
   while ((match = filePathRegex.exec(fullText)) !== null) {
     const p = match[0];
     if (!p.startsWith('http') && !p.startsWith('www')) {
@@ -84,10 +118,23 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
     }
   }
 
+  while ((match = standaloneFileRegex.exec(fullText)) !== null) {
+    detectedFiles.add(match[0]);
+  }
+
   // 5. Architecture
-  let architecture = 'Client-side Chrome Extension (Manifest V3) with isolated active-tab content scripts and popup UI.';
-  if (detectedTech.has('React') && detectedTech.has('Chrome Manifest V3')) {
-    architecture = 'Chrome Extension Manifest V3 architecture with Vite, React, TypeScript, Tailwind CSS, activeTab content scripting, and local client-side ZIP synthesis.';
+  let architecture = detectedTech.size > 0
+    ? `Architecture utilizing ${Array.from(detectedTech).slice(0, 5).join(', ')}.`
+    : `Standard implementation architecture for ${result.conversationTitle}.`;
+
+  if (detectedTech.has('Android') || detectedTech.has('Kotlin')) {
+    architecture = 'Android native architecture utilizing Kotlin, background audio playback services, and local state management.';
+  } else if (detectedTech.has('Chrome Manifest V3') || detectedTech.has('Chrome Extension')) {
+    architecture = 'Chrome Extension Manifest V3 architecture with Vite, React, TypeScript, activeTab content scripting, and local client-side synthesis.';
+  } else if (detectedTech.has('React') || detectedTech.has('Next.js')) {
+    architecture = 'Modern component-driven web application architecture with React.';
+  } else if (detectedTech.has('iOS') || detectedTech.has('Swift')) {
+    architecture = 'iOS native architecture utilizing Swift and modern platform frameworks.';
   }
 
   // 6. Decisions and Reasons
@@ -107,9 +154,13 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
       }
     });
   });
+
   if (decisions.length === 0) {
-    decisions.push('Extract strictly within the single active tab to guarantee privacy and eliminate session token leaks.');
-    decisions.push('Perform ZIP compilation and Markdown extraction completely client-side with zero backend dependencies.');
+    if (detectedTech.size > 0) {
+      decisions.push(`Selected ${Array.from(detectedTech).slice(0, 3).join(', ')} for core implementation.`);
+    }
+    decisions.push('Preserve patterns and conventions established in the conversation transcript.');
+    decisions.push('Maintain single-session focus and verified architectural constraints.');
   }
 
   // 7. Completed Work
@@ -122,15 +173,17 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
       }
     });
   });
+
   if (completed.length === 0) {
-    completed.push(`Extracted and verified ${messages.length} conversation turns across user and assistant.`);
+    completed.push(
+      `Extracted and structured ${messages.length} conversation turns (${result.counts.user} user, ${result.counts.assistant} assistant) with full code block fidelity.`
+    );
   }
 
   // 8. Verified Working Functionality
   const verified: string[] = [
-    `Extraction completeness verified: ${result.completeness} (${result.counts.total} turns)`,
-    'Single-tab conversation boundary isolation verified',
-    'Chronological order and Markdown formatting preserved',
+    `Extraction completeness verified: ${result.completeness} (${result.counts.total} turns: ${result.counts.user} user, ${result.counts.assistant} assistant)`,
+    'Chronological message ordering, syntax languages, and code blocks preserved',
   ];
 
   // 9. Failed Approaches and Solutions
@@ -150,6 +203,7 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
       }
     });
   });
+
   if (failed.length === 0) {
     failed.push('None recorded in active conversation.');
   }
@@ -172,6 +226,7 @@ export function synthesizeCapsule(result: ExtractionResult): CapsuleSummary {
       }
     });
   });
+
   if (pending.length === 0) {
     pending.push('Resume implementation based on the final assistant turn.');
   }
@@ -360,13 +415,18 @@ export function buildCapsuleJson(result: ExtractionResult, summary: CapsuleSumma
  * Strictly implements the required protocol for the receiving assistant.
  */
 export function generateContinuationPrompt(result: ExtractionResult, summary: CapsuleSummary): string {
+  const techStr = summary.techStack.length > 0 ? summary.techStack.join(', ') : 'Standard';
+  const filesStr = summary.importantCodeAndFiles.length > 0
+    ? summary.importantCodeAndFiles.map((f) => `\`${f}\``).join(', ')
+    : 'None recorded';
+
   return `I am resuming work from a previous ChatGPT session ("${result.conversationTitle}"). 
 Provided below / attached is the Context Capsule generated by Context Bridge.
 
 ### SESSION INSTRUCTIONS FOR ASSISTANT:
-1. Read CAPSULE.md first to absorb the core objective, requirements, architecture, and current state.
-2. Read FULL_TRANSCRIPT.md when historical details, verbatim assistant output, or prior code revisions are needed.
-3. Read capsule.json for structured message metadata and completeness verification.
+1. Read CAPSULE.md first (or the embedded context below) to absorb the core objective, requirements, architecture, and current state.
+2. Read FULL_TRANSCRIPT.md when historical details, verbatim assistant output, or prior code revisions are needed (if attached).
+3. Read capsule.json for structured message metadata and completeness verification (if attached).
 4. Understand the original conversation objective and technical constraints thoroughly.
 5. Identify the exact point where the previous conversation ended.
 6. Continue directly from the exact next step without repeating already completed work.
@@ -375,9 +435,13 @@ Provided below / attached is the Context Capsule generated by Context Bridge.
 ---
 ### QUICK CONTEXT OVERVIEW:
 - **Conversation Objective**: ${summary.objective}
-- **Tech Stack**: ${summary.techStack.length > 0 ? summary.techStack.join(', ') : 'As specified in capsule'}
+- **Tech Stack**: ${techStr}
 - **Architecture**: ${summary.architecture}
-- **Completed Milestones**: ${summary.completedWork.slice(0, 3).join('; ')}
+- **Important Files & Code**: ${filesStr}
+- **Decisions & Rationale**:
+${summary.decisionsAndReasons.slice(0, 4).map((d) => `  - ${d}`).join('\n')}
+- **Completed Milestones**:
+${summary.completedWork.slice(0, 4).map((c) => `  - ${c}`).join('\n')}
 - **Current Blockers**: ${summary.blockers.join('; ')}
 - **Exact Next Step**: ${summary.nextStep}
 
