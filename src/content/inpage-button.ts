@@ -2,9 +2,10 @@ import { SavedCapsule } from '../types';
 import { insertTextIntoChatGPT } from './inserter';
 
 /**
- * Context Bridge Prompt Button
+ * Context Bridge Prompt Bar Button
  * Injects a sleek 🌉 button right next to ChatGPT's "+" attachment button in the prompt bar.
- * Clicking it opens a clean native popover menu listing recent capsules to insert.
+ * Clicking it opens a floating popover (mounted directly on document.body to avoid ChatGPT container clipping)
+ * listing recent capsules with instant insertion and deletion actions.
  */
 export function initPromptBarButton() {
   if (!window.location.hostname.includes('chatgpt.com') && !window.location.hostname.includes('chat.openai.com')) {
@@ -14,12 +15,15 @@ export function initPromptBarButton() {
   let recentCapsules: SavedCapsule[] = [];
   let isMenuOpen = false;
 
-  function loadRecentCapsules() {
+  function loadRecentCapsules(callback?: () => void) {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       chrome.storage.local.get(['recentCapsules'], (data) => {
         recentCapsules = data.recentCapsules || [];
         updateButtonBadge();
+        if (callback) callback();
       });
+    } else if (callback) {
+      callback();
     }
   }
 
@@ -33,6 +37,194 @@ export function initPromptBarButton() {
         badge.style.display = 'none';
       }
     }
+  }
+
+  function ensurePopoverElement(): HTMLElement {
+    let popover = document.getElementById('context-bridge-prompt-popover');
+    if (!popover) {
+      popover = document.createElement('div');
+      popover.id = 'context-bridge-prompt-popover';
+      popover.style.cssText = `
+        position: fixed;
+        display: none;
+        flex-direction: column;
+        width: 310px;
+        max-height: 400px;
+        background: #090d16;
+        border: 1px solid rgba(99, 102, 241, 0.45);
+        border-radius: 14px;
+        box-shadow: 0 20px 45px rgba(0, 0, 0, 0.85);
+        padding: 12px;
+        gap: 8px;
+        z-index: 99999999;
+        color: #e2e8f0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        box-sizing: border-box;
+      `;
+
+      popover.innerHTML = `
+        <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1e293b; padding-bottom: 8px;">
+          <div style="font-size: 11px; font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 6px;">
+            <span>🌉</span>
+            <span>Recent Context Capsules</span>
+          </div>
+          <button id="cb-popover-close-btn" type="button" style="
+            background: none;
+            border: none;
+            color: #94a3b8;
+            cursor: pointer;
+            font-size: 14px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            line-height: 1;
+          ">✕</button>
+        </div>
+
+        <div id="cb-popover-list" style="
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          max-height: 280px;
+          overflow-y: auto;
+          padding-right: 2px;
+        "></div>
+      `;
+
+      document.body.appendChild(popover);
+
+      const closeBtn = popover.querySelector('#cb-popover-close-btn') as HTMLElement;
+      if (closeBtn) {
+        closeBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          isMenuOpen = false;
+          popover!.style.display = 'none';
+        };
+      }
+    }
+    return popover;
+  }
+
+  function positionPopover() {
+    const btn = document.getElementById('cb-prompt-btn');
+    const popover = document.getElementById('context-bridge-prompt-popover');
+    if (!btn || !popover) return;
+
+    const rect = btn.getBoundingClientRect();
+    const bottomOffset = window.innerHeight - rect.top + 8;
+    const leftOffset = Math.max(12, rect.left - 10);
+
+    popover.style.bottom = `${bottomOffset}px`;
+    popover.style.left = `${leftOffset}px`;
+  }
+
+  function renderPopoverContent() {
+    const listContainer = document.getElementById('cb-popover-list');
+    if (!listContainer) return;
+
+    listContainer.innerHTML = '';
+
+    if (recentCapsules.length === 0) {
+      listContainer.innerHTML = `
+        <div style="font-size: 11px; color: #94a3b8; text-align: center; padding: 16px 8px; line-height: 1.4;">
+          No capsules extracted yet.<br>
+          <span style="color: #64748b; font-size: 10px;">Extract any chat with the Context Bridge extension icon to resume it here!</span>
+        </div>
+      `;
+      return;
+    }
+
+    recentCapsules.forEach((capsule) => {
+      const item = document.createElement('div');
+      item.style.cssText = `
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        border-radius: 9px;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        transition: border-color 0.15s ease;
+      `;
+
+      const safeTitle = capsule.title.length > 30 ? capsule.title.slice(0, 28) + '...' : capsule.title;
+      const dateStr = new Date(capsule.extractedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      item.innerHTML = `
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 4px;">
+          <div style="font-size: 11px; font-weight: 600; color: #f1f5f9; line-height: 1.2;" title="${capsule.title}">
+            ${safeTitle}
+          </div>
+          <div style="display: flex; align-items: center; gap: 4px; shrink: 0;">
+            <span style="font-size: 8px; font-weight: 700; color: #34d399; background: rgba(52, 211, 153, 0.15); padding: 1px 4px; border-radius: 4px;">${capsule.completeness}</span>
+            <button class="cb-popover-delete-btn" title="Delete Capsule" type="button" style="
+              background: none;
+              border: none;
+              color: #64748b;
+              cursor: pointer;
+              padding: 0 2px;
+              font-size: 12px;
+              line-height: 1;
+              transition: color 0.15s ease;
+            ">🗑️</button>
+          </div>
+        </div>
+
+        <div style="font-size: 9px; color: #64748b; display: flex; align-items: center; gap: 4px;">
+          <span>${capsule.counts.total} turns</span>
+          <span>•</span>
+          <span>${dateStr}</span>
+        </div>
+
+        <button class="cb-popover-insert-btn" type="button" style="
+          margin-top: 3px;
+          background: linear-gradient(135deg, #059669, #10b981);
+          color: #ffffff;
+          border: none;
+          border-radius: 6px;
+          font-size: 10px;
+          font-weight: 600;
+          padding: 5px 8px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 4px;
+          transition: all 0.15s ease;
+          box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        ">⚡ Insert into Chat</button>
+      `;
+
+      // Delete action
+      const delBtn = item.querySelector('.cb-popover-delete-btn') as HTMLButtonElement;
+      delBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        recentCapsules = recentCapsules.filter((c) => c.id !== capsule.id);
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ recentCapsules });
+        }
+        updateButtonBadge();
+        renderPopoverContent();
+      };
+
+      // Insert action
+      const insertBtn = item.querySelector('.cb-popover-insert-btn') as HTMLButtonElement;
+      insertBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        insertTextIntoChatGPT(capsule.promptText);
+
+        const pop = document.getElementById('context-bridge-prompt-popover');
+        if (pop) {
+          pop.style.display = 'none';
+        }
+        isMenuOpen = false;
+      };
+
+      listContainer.appendChild(item);
+    });
   }
 
   function injectButton() {
@@ -76,7 +268,6 @@ export function initPromptBarButton() {
         justify-content: center;
         gap: 3px;
         background: rgba(30, 41, 59, 0.7);
-        hover:background: rgba(51, 65, 85, 0.9);
         border: 1px solid rgba(99, 102, 241, 0.35);
         border-radius: 9999px;
         width: 32px;
@@ -107,167 +298,62 @@ export function initPromptBarButton() {
           border: 1.5px solid #0f172a;
         ">0</span>
       </button>
-
-      <div id="cb-prompt-popover" style="
-        position: absolute;
-        bottom: 42px;
-        left: 0;
-        width: 290px;
-        background: #090d16;
-        border: 1px solid rgba(99, 102, 241, 0.4);
-        border-radius: 14px;
-        box-shadow: 0 15px 35px rgba(0, 0, 0, 0.75);
-        padding: 12px;
-        display: none;
-        flex-direction: column;
-        gap: 8px;
-        z-index: 1000;
-        color: #e2e8f0;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      ">
-        <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1e293b; pb: 6px;">
-          <div style="font-size: 11px; font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 5px;">
-            <span>🌉</span>
-            <span>Recent Context Capsules</span>
-          </div>
-          <button id="cb-popover-close" type="button" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 13px;">✕</button>
-        </div>
-
-        <div id="cb-popover-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto;">
-        </div>
-      </div>
     `;
 
     if (attachBtn && attachBtn.parentElement) {
-      // Place right after the "+" attach button
       attachBtn.parentElement.insertBefore(wrapper, attachBtn.nextSibling);
     } else {
-      // Prepend to form or input wrapper
       form.insertBefore(wrapper, form.firstChild);
     }
 
     const btn = wrapper.querySelector('#cb-prompt-btn') as HTMLButtonElement;
-    const popover = wrapper.querySelector('#cb-prompt-popover') as HTMLElement;
-    const closeBtn = wrapper.querySelector('#cb-popover-close') as HTMLElement;
 
     btn.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
+
+      const popover = ensurePopoverElement();
       isMenuOpen = !isMenuOpen;
-      renderPopoverContent();
-      popover.style.display = isMenuOpen ? 'flex' : 'none';
-    };
 
-    closeBtn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      isMenuOpen = false;
-      popover.style.display = 'none';
-    };
-
-    // Close when clicking outside
-    document.addEventListener('click', (e) => {
-      if (isMenuOpen && !wrapper.contains(e.target as Node)) {
-        isMenuOpen = false;
+      if (isMenuOpen) {
+        // Refresh capsules immediately on click
+        loadRecentCapsules(() => {
+          renderPopoverContent();
+          positionPopover();
+          popover.style.display = 'flex';
+        });
+      } else {
         popover.style.display = 'none';
       }
-    });
+    };
 
     updateButtonBadge();
   }
 
-  function renderPopoverContent() {
-    const listContainer = document.getElementById('cb-popover-list');
-    if (!listContainer) return;
+  // Ensure click outside dismisses popover
+  document.addEventListener('click', (e) => {
+    if (!isMenuOpen) return;
+    const popover = document.getElementById('context-bridge-prompt-popover');
+    const btn = document.getElementById('cb-prompt-btn');
+    const target = e.target as Node;
 
-    listContainer.innerHTML = '';
-
-    if (recentCapsules.length === 0) {
-      listContainer.innerHTML = `
-        <div style="font-size: 10px; color: #94a3b8; text-align: center; padding: 12px 0;">
-          No capsules extracted yet.<br>Click the Context Bridge icon in your browser toolbar to extract a chat!
-        </div>
-      `;
-      return;
+    if (popover && btn && !popover.contains(target) && !btn.contains(target)) {
+      isMenuOpen = false;
+      popover.style.display = 'none';
     }
+  });
 
-    recentCapsules.forEach((capsule) => {
-      const item = document.createElement('div');
-      item.style.cssText = `
-        background: #0f172a;
-        border: 1px solid #1e293b;
-        border-radius: 9px;
-        padding: 8px 10px;
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-        transition: border-color 0.15s ease;
-      `;
-
-      const safeTitle = capsule.title.length > 28 ? capsule.title.slice(0, 26) + '...' : capsule.title;
-      const dateStr = new Date(capsule.extractedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-      item.innerHTML = `
-        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 4px;">
-          <div style="font-size: 11px; font-weight: 600; color: #f1f5f9; line-height: 1.2;">${safeTitle}</div>
-          <div style="display: flex; align-items: center; gap: 4px; shrink: 0;">
-            <span style="font-size: 8px; font-weight: 700; color: #34d399; background: rgba(52, 211, 153, 0.15); padding: 1px 4px; border-radius: 4px;">${capsule.completeness}</span>
-            <button class="cb-popover-delete-btn" title="Delete Capsule" type="button" style="background: none; border: none; color: #64748b; cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1;">🗑️</button>
-          </div>
-        </div>
-        <div style="font-size: 9px; color: #64748b; display: flex; align-items: center; gap: 4px;">
-          <span>${capsule.counts.total} turns</span>
-          <span>•</span>
-          <span>${dateStr}</span>
-        </div>
-        <button class="cb-popover-insert-btn" type="button" style="
-          margin-top: 3px;
-          background: linear-gradient(135deg, #059669, #10b981);
-          color: #ffffff;
-          border: none;
-          border-radius: 6px;
-          font-size: 10px;
-          font-weight: 600;
-          padding: 4px 8px;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 4px;
-          transition: background 0.15s ease;
-        ">⚡ Insert into Chat</button>
-      `;
-
-      const delBtn = item.querySelector('.cb-popover-delete-btn') as HTMLButtonElement;
-      delBtn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        recentCapsules = recentCapsules.filter((c) => c.id !== capsule.id);
-        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({ recentCapsules });
-        }
-        updateButtonBadge();
-        renderPopoverContent();
-      };
-
-      const insertBtn = item.querySelector('.cb-popover-insert-btn') as HTMLButtonElement;
-      insertBtn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-
-        insertTextIntoChatGPT(capsule.promptText);
-
-        // Close popover
-        const popover = document.getElementById('cb-prompt-popover');
-        if (popover) {
-          popover.style.display = 'none';
-        }
-        isMenuOpen = false;
-      };
-
-      listContainer.appendChild(item);
-    });
-  }
+  // Reposition on window resize or scroll
+  window.addEventListener('resize', () => {
+    if (isMenuOpen) positionPopover();
+  });
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (isMenuOpen) positionPopover();
+    },
+    true
+  );
 
   // Initial setup
   loadRecentCapsules();
@@ -288,6 +374,10 @@ export function initPromptBarButton() {
       if (area === 'local' && changes.recentCapsules) {
         recentCapsules = changes.recentCapsules.newValue || [];
         updateButtonBadge();
+        if (isMenuOpen) {
+          renderPopoverContent();
+          positionPopover();
+        }
       }
     });
   }
