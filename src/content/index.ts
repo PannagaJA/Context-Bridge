@@ -7,7 +7,7 @@ import {
   MessageRole,
 } from '../types';
 import { cleanMarkdown, domToMarkdown, extractCodeBlocks } from './dom-parser';
-import { initInPagePromptBar } from './inpage-bar';
+import { initPromptBarButton } from './inpage-button';
 import { insertTextIntoChatGPT } from './inserter';
 
 /**
@@ -391,9 +391,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
   });
 }
 
-// Initialize clean native suggestion bar above prompt box on chatgpt.com
+// Initialize Context Bridge button right next to ChatGPT's attach (+) button
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => initInPagePromptBar());
+  document.addEventListener('DOMContentLoaded', () => initPromptBarButton());
 } else {
-  initInPagePromptBar();
+  initPromptBarButton();
 }

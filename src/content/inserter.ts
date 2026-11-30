@@ -7,6 +7,7 @@ export function insertTextIntoChatGPT(text: string): boolean {
   const promptInput =
     document.querySelector<HTMLElement>('#prompt-textarea') ||
     document.querySelector<HTMLElement>('div[contenteditable="true"][data-placeholder]') ||
+    document.querySelector<HTMLElement>('div[contenteditable="true"].ProseMirror') ||
     document.querySelector<HTMLElement>('div[contenteditable="true"]') ||
     document.querySelector<HTMLTextAreaElement>('textarea[placeholder*="Message"]') ||
     document.querySelector<HTMLTextAreaElement>('textarea');
@@ -19,45 +20,54 @@ export function insertTextIntoChatGPT(text: string): boolean {
   // 1. Focus input
   promptInput.focus();
 
-  // 2. Clear existing placeholder or empty content if needed
+  // 2. Also write to clipboard as immediate background convenience
   try {
-    const selection = window.getSelection();
-    if (selection) {
-      const range = document.createRange();
-      range.selectNodeContents(promptInput);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-  } catch (err) {
-    console.warn('[Context Bridge] Selection range clear failed:', err);
+    navigator.clipboard?.writeText(text);
+  } catch {
+    // ignore
   }
 
-  // 3. Primary Method: document.execCommand('insertText')
-  // This triggers ProseMirror's native transaction pipeline
-  let execSuccess = false;
-  try {
-    execSuccess = document.execCommand('insertText', false, text);
-  } catch (err) {
-    console.warn('[Context Bridge] execCommand failed:', err);
-  }
-
-  // 4. Secondary Method: InputEvent 'beforeinput' simulation
-  if (!execSuccess || !promptInput.textContent?.includes(text.slice(0, 20))) {
+  // 3. Native ProseMirror Paste Event Dispatch
+  // ProseMirror handles 'paste' events natively via its clipboard plugin!
+  let pasteHandled = false;
+  if (typeof DataTransfer !== 'undefined') {
     try {
-      const beforeInputEvent = new InputEvent('beforeinput', {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData('text/plain', text);
+      const pasteEvent = new ClipboardEvent('paste', {
+        clipboardData: dataTransfer,
         bubbles: true,
         cancelable: true,
-        inputType: 'insertText',
-        data: text,
       });
-      promptInput.dispatchEvent(beforeInputEvent);
-    } catch {
-      // ignore
+      promptInput.dispatchEvent(pasteEvent);
+      if (promptInput.textContent && promptInput.textContent.length > 5) {
+        pasteHandled = true;
+      }
+    } catch (err) {
+      console.warn('[Context Bridge] Paste event simulation:', err);
+    }
+  }
+
+  // 4. If paste event didn't populate, use execCommand with cursor inside the inner paragraph
+  if (!pasteHandled && (!promptInput.textContent || !promptInput.textContent.includes(text.slice(0, 15)))) {
+    try {
+      const p = promptInput.querySelector('p') || promptInput;
+      const selection = window.getSelection();
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        range.collapse(false);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      document.execCommand('insertText', false, text);
+    } catch (err) {
+      console.warn('[Context Bridge] execCommand inside paragraph:', err);
     }
   }
 
   // 5. Fallback Method: Direct DOM structure replacement (ProseMirror paragraphs)
-  if (!promptInput.textContent?.includes(text.slice(0, 20))) {
+  if (!promptInput.textContent || !promptInput.textContent.includes(text.slice(0, 15))) {
     if (promptInput.getAttribute('contenteditable') === 'true' || promptInput.tagName === 'DIV') {
       promptInput.innerHTML = '';
       const lines = text.split('\n');
@@ -85,7 +95,7 @@ export function insertTextIntoChatGPT(text: string): boolean {
     // ignore
   }
 
-  // 7. Enable send button if present
+  // 7. Remove disabled attribute from Send button and enable it
   setTimeout(() => {
     const sendButton = document.querySelector<HTMLButtonElement>(
       'button[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label*="Send"]'

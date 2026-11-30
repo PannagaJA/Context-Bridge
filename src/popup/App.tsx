@@ -15,6 +15,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { CompletenessStatus, ContentResponse, ExtractionResult, SavedCapsule } from '../types';
 import {
@@ -80,6 +81,15 @@ export const App: React.FC = () => {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`Copy failed: ${msg}`);
     }
+  };
+
+  const handleDeleteCapsule = (id: string, title: string) => {
+    const updated = recentCapsules.filter((c) => c.id !== id);
+    setRecentCapsules(updated);
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ recentCapsules: updated });
+    }
+    showToast(`Deleted "${title}"`);
   };
 
   const checkActiveTab = async () => {
@@ -653,6 +663,14 @@ export const App: React.FC = () => {
                   >
                     {copiedKey === `p-${capsule.id}` ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
                     <span>Copy</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleDeleteCapsule(capsule.id, capsule.title)}
+                    className="p-1 px-1.5 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-[10px] flex items-center justify-center transition-colors cursor-pointer"
+                    title="Delete Capsule"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
                   </button>
                 </div>
               </div>
