@@ -18,10 +18,11 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { CompletenessStatus, ContentResponse, ExtractionResult } from '../types';
+import { CompletenessStatus, ContentResponse, ExtractionResult, SavedCapsule } from '../types';
 import {
   buildCapsuleJson,
   buildCapsuleMarkdown,
+  buildCleanContextPrompt,
   buildFullTranscriptMarkdown,
   generateContinuationPrompt,
   synthesizeCapsule,
@@ -152,16 +153,44 @@ export const App: React.FC = () => {
             }
 
             if (response && response.type === 'EXTRACT_CHAT_SUCCESS') {
-              setExtractionResult(response.result);
-              setStatusMessage(
-                `Extracted ${response.result.counts.total} turns with status ${response.result.completeness}.`
-              );
-              showToast(`Extracted ${response.result.counts.total} messages successfully!`);
+              const res = response.result;
+              setExtractionResult(res);
 
-              // Cache in local storage
+              // Automatically synthesize capsule and clean context prompt
+              const sum = synthesizeCapsule(res);
+              const capMd = buildCapsuleMarkdown(res, sum);
+              const pText = buildCleanContextPrompt(res, sum);
+
+              const savedItem: SavedCapsule = {
+                id: `capsule-${Date.now()}`,
+                title: res.conversationTitle,
+                conversationId: res.conversationId,
+                url: res.url,
+                extractedAt: res.extractedAt,
+                completeness: res.completeness,
+                counts: res.counts,
+                summary: sum,
+                promptText: pText,
+                capsuleMd: capMd,
+              };
+
+              // Persist into chrome.storage.local (recentCapsules)
               if (chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ lastExtraction: response.result });
+                chrome.storage.local.get(['recentCapsules'], (data) => {
+                  const existing: SavedCapsule[] = data.recentCapsules || [];
+                  const filtered = existing.filter((c) => c.conversationId !== res.conversationId);
+                  const updated = [savedItem, ...filtered].slice(0, 8);
+                  chrome.storage.local.set({
+                    lastExtraction: res,
+                    recentCapsules: updated,
+                  });
+                });
               }
+
+              setStatusMessage(
+                `Extracted ${res.counts.total} turns (${res.completeness}). Capsule auto-generated!`
+              );
+              showToast(`Extracted & Capsule Auto-Generated!`);
             } else if (response && response.type === 'EXTRACT_CHAT_ERROR') {
               setStatusMessage(`Extraction error: ${response.error}`);
               showToast(response.error);
@@ -199,9 +228,31 @@ export const App: React.FC = () => {
             warnings: [],
           };
           setExtractionResult(mockResult);
+          const sum = synthesizeCapsule(mockResult);
+          const capMd = buildCapsuleMarkdown(mockResult, sum);
+          const pText = buildCleanContextPrompt(mockResult, sum);
+          if (chrome.storage && chrome.storage.local) {
+            chrome.storage.local.set({
+              lastExtraction: mockResult,
+              recentCapsules: [
+                {
+                  id: 'demo-capsule',
+                  title: mockResult.conversationTitle,
+                  conversationId: mockResult.conversationId,
+                  url: mockResult.url,
+                  extractedAt: mockResult.extractedAt,
+                  completeness: mockResult.completeness,
+                  counts: mockResult.counts,
+                  summary: sum,
+                  promptText: pText,
+                  capsuleMd: capMd,
+                },
+              ],
+            });
+          }
           setLoading(false);
-          setStatusMessage('Extracted 2 messages (Mock Mode).');
-          showToast('Extracted 2 messages (Mock Mode)!');
+          setStatusMessage('Extracted 2 messages & Auto-generated Capsule (Mock Mode).');
+          showToast('Extracted & Capsule Auto-Generated (Mock Mode)!');
         }, 600);
       }
     } catch (err) {
@@ -450,7 +501,7 @@ export const App: React.FC = () => {
 
         {/* Primary Action 1 & 2 Workflow Buttons */}
         <div className="space-y-1.5 mb-2.5">
-          {/* Action 1: Extract This Chat */}
+          {/* Action 1: Extract This Chat & Auto-Generate Capsule */}
           <button
             onClick={handleExtractChat}
             disabled={loading || !activeTabInfo.isChatGPT}
@@ -461,7 +512,7 @@ export const App: React.FC = () => {
             ) : (
               <MessageSquare className="w-3.5 h-3.5" />
             )}
-            <span>1. Extract This Chat</span>
+            <span>1. Extract & Generate Capsule</span>
           </button>
 
           {/* Action 2: Generate Capsule */}

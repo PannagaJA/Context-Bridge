@@ -52,10 +52,11 @@ Context Bridge enforces strict technical constraints:
 |  • Metrics Card: Total Turns, User / Assistant split, Code Blocks count           |
 |                                                                                   |
 |  • 3 Primary Actions:                                                             |
-|    [1. Extract This Chat]      -> Triggers harvesting & completeness audit        |
-|    [2. Generate Capsule (ZIP)] -> Synthesizes capsule & downloads ChatCapsule.zip |
-|    [3. Continue in New Chat]   -> Copies resume prompt & opens clean ChatGPT tab  |
+|    [1. Extract & Generate Capsule] -> Automatically harvests & synthesizes capsule|
+|    [2. Download Capsule (ZIP)]    -> Downloads ChatCapsule.zip directly           |
+|    [3. Continue in New Chat]      -> Opens clean ChatGPT tab with in-page dock    |
 |                                                                                   |
+|  • In-Page Floating Dock: Shows recent capsules on ChatGPT; drag & drop directly  |
 |  • Local Cache: Preserves extraction state per tab using `chrome.storage.local`   |
 +-----------------------------------------------------------------------------------+
                                          │
@@ -69,6 +70,22 @@ Context Bridge enforces strict technical constraints:
 |  • JSZip: Client-side Deflate compilation -> `[ChatTitle]_Capsule.zip`            |
 +-----------------------------------------------------------------------------------+
 ```
+
+---
+
+## 🔄 In-Page Capsule Dock & Drag-and-Drop Transfer
+
+Context Bridge injects a sleek, native-feeling floating dock directly into [chatgpt.com](https://chatgpt.com) to make resuming conversations frictionless:
+
+1. **Auto-Extraction on Click**: Clicking **1. Extract & Generate Capsule** immediately harvests turns and synthesizes the full Context Capsule into local storage.
+2. **Floating In-Page Dock**: On any ChatGPT page (or when opening a new chat), a floating **`🌉 Context Bridge`** badge appears in the bottom-right corner.
+3. **Drag-and-Drop into Chat**:
+   - Each recent capsule card can be **dragged directly over ChatGPT's message input box** (`#prompt-textarea` or `contenteditable` container).
+   - Dropping it cleanly inserts the structured Context Capsule resume prompt and enables the send button.
+4. **1-Click "⚡ Drop into Chat" Button**:
+   - If you prefer clicking rather than dragging, simply click the **⚡ Drop into Chat** button on any capsule card to instantly populate the prompt box.
+5. **No File Upload Hassle**:
+   - The inserted prompt contains the full, high-density context (Objective, Requirements, Tech Stack, Key Code/Files, Architecture Decisions, Blockers, Completed Work, and Exact Next Step) formatted so ChatGPT cleanly understands everything without requiring manual file uploads.
 
 ---
 

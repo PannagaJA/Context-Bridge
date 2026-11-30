@@ -4,6 +4,7 @@ import { ExtractionResult } from '../src/types';
 import {
   buildCapsuleJson,
   buildCapsuleMarkdown,
+  buildCleanContextPrompt,
   buildFullTranscriptMarkdown,
   generateContinuationPrompt,
   synthesizeCapsule,
@@ -133,6 +134,19 @@ describe('Context Capsule Synthesizer & Generator', () => {
     expect(prompt).toContain('6. Continue directly from the exact next step without repeating');
     expect(prompt).toContain('7. Never invent missing information');
     expect(prompt).toContain('Exact Next Step');
+  });
+
+  it('generates a clean context prompt formatted for in-page drag and drop', () => {
+    const summary = synthesizeCapsule(mockExtraction);
+    const cleanPrompt = buildCleanContextPrompt(mockExtraction, summary);
+
+    expect(cleanPrompt).toContain('### 🌉 RESUMING CONTEXT CAPSULE');
+    expect(cleanPrompt).toContain('1. Conversation Objective');
+    expect(cleanPrompt).toContain('2. Tech Stack & Environment');
+    expect(cleanPrompt).toContain('4. Architecture & Design Decisions');
+    expect(cleanPrompt).toContain('8. Exact Next Step');
+    expect(cleanPrompt).toContain('SESSION INSTRUCTIONS FOR ASSISTANT');
+    expect(cleanPrompt).toContain('Continue directly from the **Exact Next Step**');
   });
 
   it('creates ChatCapsule.zip containing exactly CAPSULE.md, FULL_TRANSCRIPT.md, and capsule.json', async () => {

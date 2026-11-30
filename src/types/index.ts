@@ -71,10 +71,24 @@ export interface ContextCapsule {
   messages: ExtractedMessage[];
 }
 
+export interface SavedCapsule {
+  id: string;
+  title: string;
+  conversationId: string;
+  url: string;
+  extractedAt: string;
+  completeness: CompletenessStatus;
+  counts: MessageCounts;
+  summary: CapsuleSummary;
+  promptText: string;
+  capsuleMd: string;
+}
+
 export type ContentMessage =
   | { type: 'PING' }
   | { type: 'EXTRACT_CHAT_REQUEST'; autoScroll?: boolean }
-  | { type: 'GET_CHAT_INFO' };
+  | { type: 'GET_CHAT_INFO' }
+  | { type: 'INSERT_CAPSULE_TEXT'; text: string };
 
 export type ContentResponse =
   | { type: 'PONG'; isChatGPT: boolean; conversationId?: string; title?: string }
