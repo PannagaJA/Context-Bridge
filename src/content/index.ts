@@ -7,7 +7,8 @@ import {
   MessageRole,
 } from '../types';
 import { cleanMarkdown, domToMarkdown, extractCodeBlocks } from './dom-parser';
-import { initInPageCapsuleDock } from './dock';
+import { initInPagePromptBar } from './inpage-bar';
+import { insertTextIntoChatGPT } from './inserter';
 
 /**
  * Validates that current page is a valid ChatGPT conversation
@@ -383,34 +384,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     }
 
     if (message.type === 'INSERT_CAPSULE_TEXT') {
-      const promptInput =
-        document.querySelector<HTMLElement>('#prompt-textarea') ||
-        document.querySelector<HTMLElement>('div[contenteditable="true"]') ||
-        document.querySelector<HTMLTextAreaElement>('textarea');
-
-      if (promptInput) {
-        promptInput.focus();
-        if (promptInput.getAttribute('contenteditable') === 'true' || promptInput.tagName === 'DIV') {
-          promptInput.innerHTML = '';
-          const p = document.createElement('p');
-          p.innerText = message.text;
-          promptInput.appendChild(p);
-          promptInput.dispatchEvent(new Event('input', { bubbles: true }));
-          promptInput.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (promptInput.tagName === 'TEXTAREA') {
-          const textarea = promptInput as HTMLTextAreaElement;
-          textarea.value = message.text;
-          textarea.dispatchEvent(new Event('input', { bubbles: true }));
-          textarea.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
+      const success = insertTextIntoChatGPT(message.text);
+      sendResponse({ success });
+      return true;
     }
   });
 }
 
-// Initialize in-page floating capsule transfer dock on chatgpt.com
+// Initialize clean native suggestion bar above prompt box on chatgpt.com
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => initInPageCapsuleDock());
+  document.addEventListener('DOMContentLoaded', () => initInPagePromptBar());
 } else {
-  initInPageCapsuleDock();
+  initInPagePromptBar();
 }
