@@ -156,31 +156,54 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Always copy to clipboard immediately so the user can also paste with ⌘V
+    // 1. Always copy to clipboard immediately as immediate guarantee
     try {
       await navigator.clipboard.writeText(promptText);
     } catch {
       // ignore
     }
 
-    // Ensure tab is active and focused
-    chrome.tabs.update(activeTabInfo.id, { active: true }, () => {
-      chrome.tabs.sendMessage(
-        activeTabInfo.id!,
-        { type: 'INSERT_CAPSULE_TEXT', text: promptText },
-        (response: { success?: boolean } | undefined) => {
-          if (chrome.runtime.lastError || !response || !response.success) {
-            showToast(`Copied "${title}" to clipboard! Press ⌘V / Ctrl+V in chatbox.`);
+    // 2. Send insertion request to the active tab's content script
+    chrome.tabs.sendMessage(
+      activeTabInfo.id,
+      { type: 'INSERT_CAPSULE_TEXT', text: promptText },
+      (response: { success?: boolean } | undefined) => {
+        if (chrome.runtime.lastError || !response || !response.success) {
+          // If content script was detached or unmounted after extension reload, dynamically inject and retry
+          if (typeof chrome !== 'undefined' && chrome.scripting && activeTabInfo.id) {
+            chrome.scripting.executeScript(
+              {
+                target: { tabId: activeTabInfo.id },
+                files: ['content.js'],
+              },
+              () => {
+                setTimeout(() => {
+                  chrome.tabs.sendMessage(
+                    activeTabInfo.id!,
+                    { type: 'INSERT_CAPSULE_TEXT', text: promptText },
+                    (retryRes) => {
+                      if (retryRes && retryRes.success) {
+                        showToast(`✓ Inserted "${title}" into chatbox!`);
+                        setTimeout(() => window.close(), 500);
+                      } else {
+                        showToast(`Context copied! Press ⌘V / Ctrl+V in chatbox.`);
+                      }
+                    }
+                  );
+                }, 150);
+              }
+            );
           } else {
-            showToast(`✓ Inserted "${title}" into chatbox!`);
-            // Automatically close the popup after a brief moment so the user sees the chatbox
-            setTimeout(() => {
-              window.close();
-            }, 650);
+            showToast(`Context copied! Press ⌘V / Ctrl+V in chatbox.`);
           }
+        } else {
+          showToast(`✓ Inserted "${title}" into chatbox!`);
+          setTimeout(() => {
+            window.close();
+          }, 500);
         }
-      );
-    });
+      }
+    );
   };
 
   // Action 1: Extract and Auto-Generate Capsule
